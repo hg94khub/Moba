@@ -248,6 +248,10 @@ export class GameAudio {
     this.tone(620, 1280, 0.16, 'sine', 0.16);
   }
 
+  public uiSelect(): void {
+    this.tone(540, 760, 0.055, 'triangle', 0.075);
+  }
+
   public playerDeath(): void {
     if (this.muted) return;
     const el = this.ensureDeathAudio();

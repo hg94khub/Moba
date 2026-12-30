@@ -1,22 +1,86 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AdminModal } from './components/AdminModal';
+import { AuthGate } from './components/AuthGate';
+import { CashShopModal, type CashShopTab } from './components/CashShopModal';
 import { EndScreen } from './components/EndScreen';
 import { HudOverlay } from './components/HudOverlay';
 import { ScoreboardModal } from './components/ScoreboardModal';
 import { ShopModal } from './components/ShopModal';
 import { StartMenu } from './components/StartMenu';
+import {
+  CashRealtimeClient,
+  type RealtimeStatus,
+  createTopUpRequest,
+  decideAdminRequest,
+  fetchAdminRequests,
+  fetchAuthMe,
+  loginUser,
+  logoutUser,
+  purchaseSkinRequest,
+  refundAdminItem,
+  registerUser,
+  setupInitialAdmin,
+} from './game/cashApi';
+import {
+  type AdminDashboardSnapshot,
+  type AuthUser,
+  type CashWsEvent,
+  type PlayerWalletSnapshot,
+  isSkinOwned,
+  upsertPurchase,
+  upsertRequest,
+} from './game/cashCatalog';
 import { MobaGameEngine } from './game/engine';
+import { loadSelectedSkins, saveSelectedSkins, type SelectedSkinMap } from './game/skins';
 import type { Difficulty, HeroId, HudSnapshot } from './game/types';
+
+function emptyWallet(playerId = 'guest'): PlayerWalletSnapshot {
+  return {
+    playerId,
+    couponBalance: 0,
+    ownedSkins: [],
+    requests: [],
+    purchases: [],
+    updatedAt: '',
+  };
+}
 
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<MobaGameEngine | null>(null);
+  const realtimeRef = useRef<CashRealtimeClient | null>(null);
 
   const [snap, setSnap] = useState<HudSnapshot | null>(null);
   const [selectedHero, setSelectedHero] = useState<HeroId>('gunner');
+  const [selectedSkins, setSelectedSkins] = useState<SelectedSkinMap>(() => loadSelectedSkins());
   const [difficulty, setDifficulty] = useState<Difficulty>('medium');
   const [muted, setMuted] = useState(false);
   const [shopOpen, setShopOpen] = useState(false);
   const [scoreboardOpen, setScoreboardOpen] = useState(false);
+
+  // Unified Auth Gate state (session token strictly held in React memory — never localStorage)
+  const [checkingSession, setCheckingSession] = useState(true);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [isGuest, setIsGuest] = useState(false);
+  const [adminConfigured, setAdminConfigured] = useState(true);
+  const [adminEnvManaged, setAdminEnvManaged] = useState(false);
+
+  // Real-time Cash Shop & Admin state
+  const [cashShopOpen, setCashShopOpen] = useState(false);
+  const [cashShopTab, setCashShopTab] = useState<CashShopTab>('topup');
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [realtimeStatus, setRealtimeStatus] = useState<RealtimeStatus>('connecting');
+  const [wallet, setWallet] = useState<PlayerWalletSnapshot>(() => emptyWallet());
+  const [adminDashboard, setAdminDashboard] = useState<AdminDashboardSnapshot | null>(null);
+
+  const authUserRef = useRef<AuthUser | null>(null);
+  authUserRef.current = authUser;
+  const authTokenRef = useRef<string | null>(null);
+  authTokenRef.current = authToken;
+
+  const gateOpen = !authUser && !isGuest;
+  const activePlayerId = authUser?.userId ?? 'guest_preview';
 
   // Mount Three.js engine once
   useEffect(() => {
@@ -25,11 +89,126 @@ export default function App() {
       setSnap(nextSnap);
     });
     engineRef.current = engine;
+
     return () => {
       engine.dispose();
       engineRef.current = null;
     };
   }, []);
+
+  // Connect real-time Cash Shop WebSocket & restore active session on mount
+  useEffect(() => {
+    let active = true;
+
+    const applyWsEvent = (event: CashWsEvent) => {
+      if (!active) return;
+      const currentUser = authUserRef.current;
+
+      if (event.type === 'init') {
+        if (event.wallet && currentUser && event.wallet.playerId === currentUser.userId) {
+          setWallet(event.wallet);
+        }
+        if (event.admin && currentUser?.role === 'admin') {
+          setAdminDashboard(event.admin);
+        }
+      } else if (event.type === 'auth:ok') {
+        setAuthUser(event.user);
+        setWallet(event.wallet);
+        if (event.admin && event.user.role === 'admin') {
+          setAdminDashboard(event.admin);
+        }
+      } else if (event.type === 'admin:authed') {
+        if (currentUser?.role === 'admin') {
+          setAdminDashboard(event.admin);
+        }
+      } else if (event.type === 'request:created' || event.type === 'request:updated') {
+        if (currentUser && event.request.playerId === currentUser.userId) {
+          setWallet((prev) => ({ ...prev, requests: upsertRequest(prev.requests, event.request) }));
+        }
+        if (currentUser?.role === 'admin') {
+          setAdminDashboard((prev) =>
+            prev ? { ...prev, requests: upsertRequest(prev.requests, event.request) } : prev
+          );
+        }
+      } else if (event.type === 'purchase:created' || event.type === 'purchase:updated') {
+        if (currentUser && event.purchase.playerId === currentUser.userId) {
+          setWallet((prev) => ({
+            ...prev,
+            purchases: upsertPurchase(prev.purchases, event.purchase),
+          }));
+        }
+        if (currentUser?.role === 'admin') {
+          setAdminDashboard((prev) =>
+            prev ? { ...prev, purchases: upsertPurchase(prev.purchases, event.purchase) } : prev
+          );
+        }
+      } else if (event.type === 'player:updated') {
+        if (currentUser && event.wallet.playerId === currentUser.userId) {
+          setWallet(event.wallet);
+        }
+        if (currentUser?.role === 'admin') {
+          setAdminDashboard((prev) => {
+            if (!prev) return prev;
+            const idx = prev.players.findIndex((p) => p.playerId === event.summary.playerId);
+            const nextPlayers = [...prev.players];
+            if (idx === -1) nextPlayers.unshift(event.summary);
+            else nextPlayers[idx] = event.summary;
+            return { ...prev, players: nextPlayers, updatedAt: event.summary.updatedAt };
+          });
+        }
+      }
+    };
+
+    const client = new CashRealtimeClient(null, applyWsEvent, (st) => {
+      if (active) setRealtimeStatus(st);
+    });
+    realtimeRef.current = client;
+
+    // Restore HttpOnly cookie session (on same-origin preview) & read admin setup status
+    fetchAuthMe(null)
+      .then((me) => {
+        if (!active) return;
+        setAdminConfigured(me.adminConfigured);
+        setAdminEnvManaged(me.adminEnvManaged);
+        if (me.authenticated && me.user) {
+          setAuthUser(me.user);
+          setWallet(me.wallet ?? emptyWallet(me.user.userId));
+          if (me.user.role === 'admin') {
+            fetchAdminRequests(null)
+              .then((dash) => {
+                if (active) setAdminDashboard(dash);
+              })
+              .catch(() => {
+                // ignore
+              });
+          }
+        }
+      })
+      .catch(() => {
+        // Offline / backend starting; keep user on Auth Gate
+      })
+      .finally(() => {
+        if (active) setCheckingSession(false);
+      });
+
+    return () => {
+      active = false;
+      client.dispose();
+      realtimeRef.current = null;
+    };
+  }, []);
+
+  // Mirror game phase onto document.body.dataset.state
+  useEffect(() => {
+    const phase = snap?.phase ?? 'menu';
+    document.body.dataset.state = gateOpen
+      ? 'auth'
+      : phase === 'playing'
+      ? 'playing'
+      : phase === 'ended'
+      ? 'gameover'
+      : 'title';
+  }, [snap?.phase, gateOpen]);
 
   // Global P (shop), Tab (scoreboard), Esc key bindings
   useEffect(() => {
@@ -70,10 +249,116 @@ export default function App() {
     engineRef.current?.audio.setMuted(next);
   };
 
-  const handleStart = () => {
+  const handleUiClick = () => {
+    engineRef.current?.audio.unlock();
+    engineRef.current?.audio.uiSelect();
+  };
+
+  const handleSelectSkin = (heroId: HeroId, skinId: string) => {
+    setSelectedSkins((prev) => {
+      if (prev[heroId] === skinId) return prev;
+      const next = { ...prev, [heroId]: skinId };
+      saveSelectedSkins(next);
+      return next;
+    });
+  };
+
+  const applyAuthenticatedSession = async (
+    user: AuthUser,
+    token: string,
+    nextWallet: PlayerWalletSnapshot
+  ) => {
+    setIsGuest(false);
+    setAuthUser(user);
+    setAuthToken(token);
+    setWallet(nextWallet);
+    realtimeRef.current?.setSessionToken(token);
+    if (user.role === 'admin') {
+      try {
+        const dash = await fetchAdminRequests(token);
+        setAdminDashboard(dash);
+      } catch {
+        setAdminDashboard(null);
+      }
+    } else {
+      setAdminDashboard(null);
+      setAdminOpen(false);
+    }
+  };
+
+  const handleAuthLogin = async (username: string, password: string) => {
+    const res = await loginUser({ username, password });
+    await applyAuthenticatedSession(res.user, res.token, res.wallet);
+  };
+
+  const handleAuthRegister = async (input: {
+    username: string;
+    password: string;
+    displayName?: string;
+  }) => {
+    const res = await registerUser(input);
+    await applyAuthenticatedSession(res.user, res.token, res.wallet);
+  };
+
+  const handleSetupAdmin = async (username: string, password: string) => {
+    const res = await setupInitialAdmin({ username, password });
+    setAdminConfigured(true);
+    setAdminEnvManaged(false);
+    await applyAuthenticatedSession(res.user, res.token, res.wallet);
+  };
+
+  const handleEnterGuest = () => {
+    setAuthUser(null);
+    setAuthToken(null);
+    setAdminDashboard(null);
+    setAdminOpen(false);
+    setWallet(emptyWallet('guest_preview'));
+    realtimeRef.current?.setSessionToken(null);
+    setIsGuest(true);
+  };
+
+  const handleLogout = async () => {
+    const tok = authTokenRef.current;
+    const hadUser = Boolean(authUserRef.current);
+
+    setCashShopOpen(false);
+    setAdminOpen(false);
     setShopOpen(false);
     setScoreboardOpen(false);
-    engineRef.current?.startGame(selectedHero, difficulty);
+    setAuthUser(null);
+    setAuthToken(null);
+    setIsGuest(false);
+    setWallet(emptyWallet());
+    setAdminDashboard(null);
+    realtimeRef.current?.setSessionToken(null);
+
+    if (snap && snap.phase !== 'menu') {
+      engineRef.current?.returnToMenu();
+    }
+
+    if (hadUser) {
+      try {
+        await logoutUser(tok);
+      } catch {
+        // ignore network error on logout
+      }
+    }
+  };
+
+  const handleStart = () => {
+    if (gateOpen) return;
+    setShopOpen(false);
+    setScoreboardOpen(false);
+    setCashShopOpen(false);
+    setAdminOpen(false);
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    const desiredSkin = selectedSkins[selectedHero];
+    const effectiveSkin = isSkinOwned(selectedHero, desiredSkin, wallet.ownedSkins)
+      ? desiredSkin
+      : 'default';
+    engineRef.current?.startGame(selectedHero, difficulty, effectiveSkin);
   };
 
   const handleMenu = () => {
@@ -92,26 +377,168 @@ export default function App() {
     engineRef.current?.setScoreboardOpen(open);
   };
 
+  // ==================== Cash Shop & Admin handlers ====================
+  const handleRefreshAdminDashboard = useCallback(async () => {
+    if (authUserRef.current?.role !== 'admin') return;
+    const dash = await fetchAdminRequests(authTokenRef.current);
+    setAdminDashboard(dash);
+  }, []);
+
+  const handleSubmitTopUp = async (input: {
+    packId: string;
+    playerLabel: string;
+    paymentRef: string;
+  }) => {
+    if (!authUser) throw new Error('กรุณาเข้าสู่ระบบก่อนเติมคูปอง');
+    const res = await createTopUpRequest(
+      {
+        playerLabel: input.playerLabel,
+        packId: input.packId,
+        paymentRef: input.paymentRef,
+      },
+      authTokenRef.current
+    );
+    setWallet(res.wallet);
+  };
+
+  const handlePurchaseSkin = async (heroId: HeroId, skinId: string) => {
+    if (!authUser) throw new Error('กรุณาเข้าสู่ระบบก่อนซื้อสกิน');
+    const res = await purchaseSkinRequest({ heroId, skinId }, authTokenRef.current);
+    setWallet(res.wallet);
+    handleSelectSkin(heroId, skinId);
+  };
+
+  const handleDecideRequest = async (
+    requestId: string,
+    decision: 'approve' | 'reject',
+    note: string
+  ) => {
+    const res = await decideAdminRequest(requestId, decision, note, authTokenRef.current);
+    setAdminDashboard((prev) =>
+      prev ? { ...prev, requests: upsertRequest(prev.requests, res.request) } : prev
+    );
+    if (authUserRef.current && res.wallet.playerId === authUserRef.current.userId) {
+      setWallet(res.wallet);
+    }
+  };
+
+  const handleRefund = async (input: {
+    requestId?: string;
+    purchaseId?: string;
+    note: string;
+  }) => {
+    const res = await refundAdminItem(input, authTokenRef.current);
+    if (res.request) {
+      setAdminDashboard((prev) =>
+        prev ? { ...prev, requests: upsertRequest(prev.requests, res.request!) } : prev
+      );
+    }
+    if (res.purchase) {
+      setAdminDashboard((prev) =>
+        prev ? { ...prev, purchases: upsertPurchase(prev.purchases, res.purchase!) } : prev
+      );
+    }
+    if (authUserRef.current && res.wallet.playerId === authUserRef.current.userId) {
+      setWallet(res.wallet);
+    }
+  };
+
+  const pendingRequestCount = useMemo(
+    () => wallet.requests.filter((r) => r.status === 'pending').length,
+    [wallet.requests]
+  );
+
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-slate-950">
       {/* Dedicated isolated WebGL canvas container */}
       <div ref={mountRef} className="w-full h-full" />
 
-      {/* Menu phase */}
-      {(!snap || snap.phase === 'menu') && (
-        <StartMenu
-          selectedHero={selectedHero}
-          difficulty={difficulty}
-          muted={muted}
-          onSelectHero={setSelectedHero}
-          onSelectDifficulty={setDifficulty}
-          onToggleMute={handleToggleMute}
-          onStart={handleStart}
+      {/* Full-screen pre-game Auth Gate (blocks lobby until authenticated or Guest preview chosen) */}
+      {gateOpen && (
+        <AuthGate
+          checkingSession={checkingSession}
+          adminConfigured={adminConfigured}
+          adminEnvManaged={adminEnvManaged}
+          realtimeStatus={realtimeStatus}
+          onLogin={handleAuthLogin}
+          onRegister={handleAuthRegister}
+          onSetupAdmin={handleSetupAdmin}
+          onEnterGuest={handleEnterGuest}
+          onUiClick={handleUiClick}
         />
       )}
 
+      {/* Menu phase (rendered only after passing Auth Gate) */}
+      {!gateOpen && (!snap || snap.phase === 'menu') && (
+        <>
+          <StartMenu
+            user={authUser}
+            isGuest={isGuest}
+            selectedHero={selectedHero}
+            selectedSkinId={selectedSkins[selectedHero]}
+            difficulty={difficulty}
+            muted={muted}
+            couponBalance={wallet.couponBalance}
+            ownedSkins={wallet.ownedSkins}
+            pendingRequestCount={pendingRequestCount}
+            onSelectHero={setSelectedHero}
+            onSelectSkin={handleSelectSkin}
+            onSelectDifficulty={setDifficulty}
+            onToggleMute={handleToggleMute}
+            onOpenCashShop={(tab = 'topup') => {
+              setCashShopTab(tab);
+              setCashShopOpen(true);
+            }}
+            onOpenAdmin={() => {
+              if (authUser?.role === 'admin') {
+                setAdminOpen(true);
+              }
+            }}
+            onLogout={() => {
+              void handleLogout();
+            }}
+            onStart={handleStart}
+            onUiClick={handleUiClick}
+          />
+
+          <CashShopModal
+            open={cashShopOpen}
+            initialTab={cashShopTab}
+            playerId={activePlayerId}
+            defaultPlayerLabel={authUser?.displayName ?? 'แขก (Guest)'}
+            isGuest={isGuest}
+            couponBalance={wallet.couponBalance}
+            ownedSkins={wallet.ownedSkins}
+            requests={wallet.requests}
+            purchases={wallet.purchases}
+            realtimeStatus={realtimeStatus}
+            onClose={() => setCashShopOpen(false)}
+            onSubmitTopUp={handleSubmitTopUp}
+            onPurchaseSkin={handlePurchaseSkin}
+            onEquipSkin={(heroId, skinId) => {
+              setSelectedHero(heroId);
+              handleSelectSkin(heroId, skinId);
+            }}
+            onUiClick={handleUiClick}
+          />
+
+          <AdminModal
+            open={adminOpen}
+            user={authUser}
+            dashboard={adminDashboard}
+            realtimeStatus={realtimeStatus}
+            onClose={() => setAdminOpen(false)}
+            onRefreshDashboard={handleRefreshAdminDashboard}
+            onLogout={handleLogout}
+            onDecideRequest={handleDecideRequest}
+            onRefund={handleRefund}
+            onUiClick={handleUiClick}
+          />
+        </>
+      )}
+
       {/* Playing phase */}
-      {snap && snap.phase === 'playing' && (
+      {!gateOpen && snap && snap.phase === 'playing' && (
         <>
           <HudOverlay
             snap={snap}
@@ -149,7 +576,7 @@ export default function App() {
       )}
 
       {/* End screen */}
-      {snap && snap.phase === 'ended' && (
+      {!gateOpen && snap && snap.phase === 'ended' && (
         <EndScreen snap={snap} onReplay={handleStart} onMenu={handleMenu} />
       )}
     </div>

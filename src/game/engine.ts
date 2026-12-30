@@ -41,6 +41,7 @@ import {
   type TowerModelRefs,
   type WispDroneModelRefs,
 } from './models';
+import { applySkinToHeroModel, blendHexColor, getSkinById } from './skins';
 import { createProceduralTextures, type ProceduralTextures } from './textures';
 import type {
   BotState,
@@ -648,6 +649,7 @@ export class MobaGameEngine {
   private phase: GamePhase = 'menu';
   private winner: Team | null = null;
   private selectedHero: HeroId = 'gunner';
+  private selectedSkinId = 'default';
   private difficulty: Difficulty = 'medium';
   private matchTime = 0;
   private waveTimer = FIRST_WAVE_DELAY;
@@ -1146,9 +1148,10 @@ export class MobaGameEngine {
     };
   }
 
-  public startGame(heroId: HeroId, difficulty: Difficulty): void {
+  public startGame(heroId: HeroId, difficulty: Difficulty, skinId = 'default'): void {
     this.audio.unlock();
     this.selectedHero = heroId;
+    this.selectedSkinId = skinId;
     this.difficulty = difficulty;
     this.phase = 'playing';
     this.winner = null;
@@ -1204,6 +1207,7 @@ export class MobaGameEngine {
       this.currentViewModel = null;
     }
     const vm = createViewModel(heroId, 'blue');
+    applySkinToHeroModel(vm, getSkinById(heroId, this.selectedSkinId));
     this.currentViewModel = vm;
     this.viewModelAnchor.add(vm);
   }
@@ -1333,6 +1337,9 @@ export class MobaGameEngine {
       // Render 3D hero model for ALL heroes including the player (Third-Person view!)
       hero.model = createHeroModel(hero.heroId, 'blue');
       this.applyHexShieldMaterial(hero);
+      if (isPlayer) {
+        applySkinToHeroModel(hero.model.group, getSkinById(hero.heroId, this.selectedSkinId));
+      }
       hero.model.group.position.copy(pos);
       hero.model.group.rotation.y = hero.yaw;
       this.dynamicGroup.add(hero.model.group);
@@ -3538,6 +3545,14 @@ export class MobaGameEngine {
     }
   }
 
+  private tintColorForPlayerSkin(baseHex: number, strength = 0.52): number {
+    if (this.selectedSkinId === 'default') return baseHex;
+    const skin = getSkinById(this.selectedHero, this.selectedSkinId);
+    if (!skin.palette) return baseHex;
+    const targetHex = skin.palette.trailTint ?? skin.palette.accent;
+    return blendHexColor(baseHex, targetHex, strength);
+  }
+
   private spawnProjectile(
     team: Team,
     ownerId: string,
@@ -3562,19 +3577,23 @@ export class MobaGameEngine {
     },
     vfxStyle: ProjectileEntity['vfxStyle'] = 'default'
   ): void {
+    const isPlayerSkin = ownerId === 'player' && this.selectedSkinId !== 'default';
+    const effectiveColor = isPlayerSkin ? this.tintColorForPlayerSkin(color, 0.56) : color;
     const group = new THREE.Group();
     const visualScale = Math.max(0.75, radius * 2.05);
 
     if (vfxStyle === 'mage_rmb') {
       // Mage RMB: Golden inner core + vibrant purple outer halo + curved arcane energy aura
-      const coreMat = new THREE.MeshBasicMaterial({ color: 0xfde047 });
+      const coreColor = isPlayerSkin ? this.tintColorForPlayerSkin(0xfde047, 0.45) : 0xfde047;
+      const haloColor = isPlayerSkin ? this.tintColorForPlayerSkin(0xa855f7, 0.72) : 0xa855f7;
+      const coreMat = new THREE.MeshBasicMaterial({ color: coreColor });
       const core = new THREE.Mesh(this.projSphereGeo, coreMat);
       core.scale.setScalar(visualScale * 0.78);
       group.add(core);
 
       const halo = new THREE.Sprite(new THREE.SpriteMaterial({
         map: this.glowTex,
-        color: 0xa855f7,
+        color: haloColor,
         transparent: true,
         opacity: 0.95,
         blending: THREE.AdditiveBlending,
@@ -3585,7 +3604,7 @@ export class MobaGameEngine {
 
       const goldRing = new THREE.Mesh(
         this.runeRingGeo,
-        new THREE.MeshBasicMaterial({ color: 0xfde047, side: THREE.DoubleSide, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false })
+        new THREE.MeshBasicMaterial({ color: coreColor, side: THREE.DoubleSide, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false })
       );
       goldRing.scale.setScalar(visualScale * 0.75);
       group.add(goldRing);
@@ -3597,14 +3616,14 @@ export class MobaGameEngine {
 
       const tail = new THREE.Mesh(
         this.projTailGeo,
-        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.78, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })
+        new THREE.MeshBasicMaterial({ color: effectiveColor, transparent: true, opacity: 0.78, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })
       );
       tail.scale.set(visualScale * 0.38, visualScale * 0.38, visualScale * 2.8);
       group.add(tail);
 
       const halo = new THREE.Sprite(new THREE.SpriteMaterial({
         map: this.glowTex,
-        color,
+        color: effectiveColor,
         transparent: true,
         opacity: 0.8,
         blending: THREE.AdditiveBlending,
@@ -3614,9 +3633,11 @@ export class MobaGameEngine {
       group.add(halo);
     } else if (vfxStyle === 'tank_wave') {
       // Tank RMB: Low wide blue-gold ground shock crescent
+      const crestColor = isPlayerSkin ? this.tintColorForPlayerSkin(0x38bdf8, 0.72) : 0x38bdf8;
+      const rimColor = isPlayerSkin ? this.tintColorForPlayerSkin(0xfbbf24, 0.5) : 0xfbbf24;
       const crest = new THREE.Mesh(
         this.ringOuterGeo,
-        new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false })
+        new THREE.MeshBasicMaterial({ color: crestColor, side: THREE.DoubleSide, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false })
       );
       crest.rotation.x = -Math.PI / 2;
       crest.scale.set(visualScale * 2.4, visualScale * 1.4, 1);
@@ -3624,7 +3645,7 @@ export class MobaGameEngine {
 
       const rim = new THREE.Mesh(
         this.runeRingGeo,
-        new THREE.MeshBasicMaterial({ color: 0xfbbf24, side: THREE.DoubleSide, transparent: true, opacity: 0.92, blending: THREE.AdditiveBlending, depthWrite: false })
+        new THREE.MeshBasicMaterial({ color: rimColor, side: THREE.DoubleSide, transparent: true, opacity: 0.92, blending: THREE.AdditiveBlending, depthWrite: false })
       );
       rim.rotation.x = -Math.PI / 2;
       rim.scale.set(visualScale * 2.6, visualScale * 1.5, 1);
@@ -3632,13 +3653,14 @@ export class MobaGameEngine {
       group.add(rim);
     } else if (vfxStyle === 'wisp_dart') {
       // Wisp bio-dart: Sleek emerald-cyan needle projectile
+      const dartHaloColor = isPlayerSkin ? this.tintColorForPlayerSkin(0x34d399, 0.68) : 0x34d399;
       const core = new THREE.Mesh(this.projSphereGeo, this.whiteCoreMat);
       core.scale.set(visualScale * 0.36, visualScale * 0.36, visualScale * 1.9);
       group.add(core);
 
       const halo = new THREE.Sprite(new THREE.SpriteMaterial({
         map: this.glowTex,
-        color: 0x34d399,
+        color: dartHaloColor,
         transparent: true,
         opacity: 0.92,
         blending: THREE.AdditiveBlending,
@@ -3649,7 +3671,7 @@ export class MobaGameEngine {
 
       const tail = new THREE.Mesh(
         this.projTailGeo,
-        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.68, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })
+        new THREE.MeshBasicMaterial({ color: effectiveColor, transparent: true, opacity: 0.68, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })
       );
       tail.scale.set(visualScale * 0.55, visualScale * 0.55, visualScale * 1.85);
       group.add(tail);
@@ -3661,7 +3683,7 @@ export class MobaGameEngine {
 
       const halo = new THREE.Sprite(new THREE.SpriteMaterial({
         map: this.glowTex,
-        color,
+        color: effectiveColor,
         transparent: true,
         opacity: 0.92,
         blending: THREE.AdditiveBlending,
@@ -3672,7 +3694,7 @@ export class MobaGameEngine {
 
       const tail = new THREE.Mesh(
         this.projTailGeo,
-        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })
+        new THREE.MeshBasicMaterial({ color: effectiveColor, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })
       );
       tail.scale.set(visualScale * 0.85, visualScale * 0.85, visualScale * (vel.length() > 55 ? 1.55 : 1.05));
       group.add(tail);
@@ -3685,7 +3707,7 @@ export class MobaGameEngine {
     this.dynamicGroup.add(group);
 
     if (radius >= 0.38 || aoeRadius > 0) {
-      this.spawnFlash(pos, color, visualScale * 2.2, 0.14);
+      this.spawnFlash(pos, effectiveColor, visualScale * 2.2, 0.14);
     }
 
     this.projectiles.push({
@@ -3702,7 +3724,7 @@ export class MobaGameEngine {
       isCrit,
       homingTargetId,
       homingKind,
-      color,
+      color: effectiveColor,
       canHealAllies: bioOpts?.canHealAllies,
       healAmount: bioOpts?.healAmount,
       hasteOnHeal: bioOpts?.hasteOnHeal,
@@ -4976,7 +4998,11 @@ export class MobaGameEngine {
     }
 
     if (isSoftwareGl) {
-      this.afterDraw(() => this.loop(performance.now()));
+      if (this.phase === 'menu') {
+        this.frameId = window.setTimeout(() => this.loop(performance.now()), 650);
+      } else {
+        this.afterDraw(() => this.loop(performance.now()));
+      }
     } else {
       this.frameId = requestAnimationFrame(this.loop);
     }
