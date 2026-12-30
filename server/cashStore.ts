@@ -19,6 +19,7 @@ import {
   validateAuthUsername,
 } from '../src/game/cashCatalog.ts';
 import type { HeroId } from '../src/game/types.ts';
+import { type HudLayoutState, sanitizeHudLayout } from '../src/game/hudLayout.ts';
 
 export class CashStoreError extends Error {
   public readonly statusCode: number;
@@ -32,6 +33,7 @@ interface StoredPlayerRecord {
   playerId: string;
   couponBalance: number;
   ownedSkins: string[];
+  hudLayout?: HudLayoutState;
   updatedAt: string;
 }
 
@@ -517,6 +519,26 @@ export class CashStore {
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
       updatedAt: p?.updatedAt ?? nowIso(),
     };
+  }
+
+  public getPlayerHudLayout(playerId: string): HudLayoutState | null {
+    if (!isValidPlayerId(playerId)) {
+      throw new CashStoreError('รหัสผู้เล่นไม่ถูกต้อง', 400);
+    }
+    const p = this.state.players[playerId];
+    return p?.hudLayout ? sanitizeHudLayout(p.hudLayout) : null;
+  }
+
+  public savePlayerHudLayout(playerId: string, rawLayout: unknown): HudLayoutState {
+    if (!isValidPlayerId(playerId)) {
+      throw new CashStoreError('รหัสผู้เล่นไม่ถูกต้อง', 400);
+    }
+    const clean = sanitizeHudLayout(rawLayout);
+    const player = this.ensurePlayer(playerId);
+    player.hudLayout = clean;
+    player.updatedAt = nowIso();
+    this.persist();
+    return clean;
   }
 
   public getPlayerSummary(playerId: string): AdminPlayerSummary {

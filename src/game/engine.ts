@@ -689,6 +689,13 @@ export class MobaGameEngine {
   private lastMouseY = 0;
   private shopOpen = false;
   private scoreboardOpen = false;
+  private layoutEditorOpen = false;
+  private touchMode = false;
+  private touchMoveX = 0;
+  private touchMoveY = 0;
+  private touchFire = false;
+  private touchSecondary = false;
+  private touchSprint = false;
 
   // Player feedback
   private damageFlash = 0;
@@ -1164,6 +1171,8 @@ export class MobaGameEngine {
     this.healFlash = 0;
     this.shopOpen = false;
     this.scoreboardOpen = false;
+    this.layoutEditorOpen = false;
+    this.resetTouchInputs();
     this.eventBanner = null;
     this.passiveGoldTimer = 0;
 
@@ -1173,8 +1182,16 @@ export class MobaGameEngine {
     this.attachViewModel(heroId);
     this.syncCameraVisibility();
 
-    this.pushBanner('เริ่มการแข่งขัน!', 'ทำลาย Nexus ฝั่งตรงข้าม · กด V สลับมุมมองบุคคลที่ 1 / 3', 'blue');
-    this.requestPointerLock();
+    this.pushBanner(
+      'เริ่มการแข่งขัน!',
+      this.touchMode
+        ? 'ลากจอยซ้ายเพื่อเดิน · ลากฝั่งขวาเพื่อเล็ง · กดปุ่มยิงและสกิล'
+        : 'ทำลาย Nexus ฝั่งตรงข้าม · กด V สลับมุมมองบุคคลที่ 1 / 3',
+      'blue'
+    );
+    if (!this.touchMode) {
+      this.requestPointerLock();
+    }
     this.emitSnapshot();
   }
 
@@ -1184,6 +1201,8 @@ export class MobaGameEngine {
     this.winner = null;
     this.shopOpen = false;
     this.scoreboardOpen = false;
+    this.layoutEditorOpen = false;
+    this.resetTouchInputs();
     this.viewModelAnchor.visible = false;
     this.clearDynamic();
     this.buildStructures();
@@ -1225,10 +1244,81 @@ export class MobaGameEngine {
     this.shopOpen = open;
     if (open) {
       this.scoreboardOpen = false;
+      this.resetTouchInputs();
       this.exitPointerLock();
       this.emitSnapshot();
-    } else if (this.phase === 'playing') {
+    } else if (this.phase === 'playing' && !this.touchMode && !this.layoutEditorOpen) {
       this.requestPointerLock();
+    }
+  }
+
+  public setLayoutEditorOpen(open: boolean): void {
+    this.layoutEditorOpen = open;
+    if (open) {
+      this.resetTouchInputs();
+      this.exitPointerLock();
+    }
+  }
+
+  public setTouchMode(enabled: boolean): void {
+    this.touchMode = enabled;
+    if (!enabled) {
+      this.resetTouchInputs();
+    } else {
+      this.exitPointerLock();
+    }
+  }
+
+  public resetTouchInputs(): void {
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
+    this.touchFire = false;
+    this.touchSecondary = false;
+    this.touchSprint = false;
+  }
+
+  public setTouchMove(x: number, y: number): void {
+    const nx = Number.isFinite(x) ? x : 0;
+    const ny = Number.isFinite(y) ? y : 0;
+    const len = Math.hypot(nx, ny);
+    if (len > 1) {
+      this.touchMoveX = nx / len;
+      this.touchMoveY = ny / len;
+    } else {
+      this.touchMoveX = nx;
+      this.touchMoveY = ny;
+    }
+  }
+
+  public addTouchLookDelta(dx: number, dy: number): void {
+    if (this.phase !== 'playing' || this.shopOpen || this.layoutEditorOpen) return;
+    const p = this.getPlayer();
+    if (!p || !p.alive) return;
+    const sens = 0.0052;
+    p.yaw -= dx * sens;
+    p.pitch = THREE.MathUtils.clamp(p.pitch - dy * sens, -0.58, 0.52);
+  }
+
+  public setTouchFire(active: boolean): void {
+    this.touchFire = active;
+  }
+
+  public setTouchSecondary(active: boolean): void {
+    this.touchSecondary = active;
+  }
+
+  public setTouchSprint(active: boolean): void {
+    this.touchSprint = active;
+  }
+
+  public triggerTouchJump(): void {
+    if (this.phase !== 'playing' || this.shopOpen || this.layoutEditorOpen) return;
+    const p = this.getPlayer();
+    if (!p || !p.alive || p.stunTimer > 0) return;
+    if (p.grounded) {
+      p.vel.y = 10.2;
+      p.grounded = false;
+      if (p.recallTimer > 0) p.recallTimer = 0;
     }
   }
 
@@ -1270,7 +1360,13 @@ export class MobaGameEngine {
 
   public requestPointerLock(): void {
     try {
-      if (this.phase !== 'playing' || this.shopOpen || document.pointerLockElement === this.renderer.domElement) {
+      if (
+        this.phase !== 'playing' ||
+        this.shopOpen ||
+        this.layoutEditorOpen ||
+        this.touchMode ||
+        document.pointerLockElement === this.renderer.domElement
+      ) {
         return;
       }
       // Chromium rejects pointer lock requests made within ~1.25s after exiting pointer lock
@@ -4282,7 +4378,7 @@ export class MobaGameEngine {
   }
 
   private updatePlayerMovement(p: HeroEntity, baseSpeed: number, dt: number): void {
-    if (p.stunTimer > 0 || this.shopOpen) {
+    if (p.stunTimer > 0 || this.shopOpen || this.layoutEditorOpen) {
       p.moveVelX = THREE.MathUtils.damp(p.moveVelX, 0, 14, dt);
       p.moveVelZ = THREE.MathUtils.damp(p.moveVelZ, 0, 14, dt);
       return;
@@ -4295,8 +4391,10 @@ export class MobaGameEngine {
     if (this.keys.has('KeyS')) move.sub(fwd);
     if (this.keys.has('KeyD')) move.add(right);
     if (this.keys.has('KeyA')) move.sub(right);
+    if (Math.abs(this.touchMoveY) > 0.04) move.addScaledVector(fwd, -this.touchMoveY);
+    if (Math.abs(this.touchMoveX) > 0.04) move.addScaledVector(right, this.touchMoveX);
 
-    const sprinting = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const sprinting = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchSprint;
     const spd =
       baseSpeed *
       (sprinting ? 1.28 : 1.0) *
@@ -4344,9 +4442,9 @@ export class MobaGameEngine {
 
     this.resolvePositionCollision(p.pos, HERO_RADIUS);
 
-    // Hold LMB/RMB to fire
-    if (this.mouseDownLeft) this.firePrimary(p);
-    if (this.mouseDownRight) this.fireSecondary(p);
+    // Hold LMB/RMB or touch Fire/Secondary to attack
+    if (this.mouseDownLeft || this.touchFire) this.firePrimary(p);
+    if (this.mouseDownRight || this.touchSecondary) this.fireSecondary(p);
   }
 
   private updateBotAI(h: HeroEntity, baseSpeed: number, dt: number): void {

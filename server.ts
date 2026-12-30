@@ -344,6 +344,31 @@ app.get('/api/state', requireAuth, (req: AuthedRequest, res) => {
   }
 });
 
+app.get('/api/profile/hud-layout', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    const session = req.authSession!;
+    const layout = store.getPlayerHudLayout(session.userId);
+    res.json({ layout });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+app.post('/api/profile/hud-layout', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    const session = req.authSession!;
+    const rawLayout = req.body && typeof req.body === 'object' ? (req.body as { layout?: unknown }).layout : null;
+    if (!rawLayout || typeof rawLayout !== 'object') {
+      res.status(400).json({ error: 'รูปแบบข้อมูลการจัดวางปุ่มไม่ถูกต้อง' });
+      return;
+    }
+    const layout = store.savePlayerHudLayout(session.userId, rawLayout);
+    res.json({ layout });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
 app.post('/api/requests', requireAuth, (req: AuthedRequest, res) => {
   try {
     const session = req.authSession!;

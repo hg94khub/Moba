@@ -10,6 +10,7 @@ import {
   type SkinPurchaseRecord,
 } from './cashCatalog';
 import type { HeroId } from './types';
+import type { HudLayoutState } from './hudLayout';
 
 export const DEFAULT_CASH_API_URL = 'http://localhost:8787';
 export const DEFAULT_CASH_WS_URL = 'ws://localhost:8787';
@@ -204,6 +205,21 @@ export function logoutUser(token?: string | null): Promise<{ ok: boolean }> {
 // ==================== Authenticated Wallet & Cash Shop API ====================
 export function fetchPlayerState(token?: string | null): Promise<PlayerWalletSnapshot> {
   return apiFetch<PlayerWalletSnapshot>('/api/state', { token });
+}
+
+export function fetchHudLayout(token?: string | null): Promise<{ layout: HudLayoutState | null }> {
+  return apiFetch<{ layout: HudLayoutState | null }>('/api/profile/hud-layout', { token });
+}
+
+export function saveHudLayout(
+  layout: HudLayoutState,
+  token?: string | null
+): Promise<{ layout: HudLayoutState }> {
+  return apiFetch<{ layout: HudLayoutState }>('/api/profile/hud-layout', {
+    method: 'POST',
+    body: { layout },
+    token,
+  });
 }
 
 export function createTopUpRequest(

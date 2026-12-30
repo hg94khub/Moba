@@ -3,7 +3,9 @@ import { AdminModal } from './components/AdminModal';
 import { AuthGate } from './components/AuthGate';
 import { CashShopModal, type CashShopTab } from './components/CashShopModal';
 import { EndScreen } from './components/EndScreen';
+import { HudLayoutEditor } from './components/HudLayoutEditor';
 import { HudOverlay } from './components/HudOverlay';
+import { MobileControls } from './components/MobileControls';
 import { ScoreboardModal } from './components/ScoreboardModal';
 import { ShopModal } from './components/ShopModal';
 import { StartMenu } from './components/StartMenu';
@@ -14,11 +16,13 @@ import {
   decideAdminRequest,
   fetchAdminRequests,
   fetchAuthMe,
+  fetchHudLayout,
   loginUser,
   logoutUser,
   purchaseSkinRequest,
   refundAdminItem,
   registerUser,
+  saveHudLayout,
   setupInitialAdmin,
 } from './game/cashApi';
 import {
@@ -31,6 +35,15 @@ import {
   upsertRequest,
 } from './game/cashCatalog';
 import { MobaGameEngine } from './game/engine';
+import {
+  type HudLayoutState,
+  createPresetLayout,
+  isTouchPreferredDevice,
+  loadCachedHudLayout,
+  loadTouchControlsPref,
+  saveCachedHudLayout,
+  saveTouchControlsPref,
+} from './game/hudLayout';
 import { loadSelectedSkins, saveSelectedSkins, type SelectedSkinMap } from './game/skins';
 import type { Difficulty, HeroId, HudSnapshot } from './game/types';
 
@@ -74,6 +87,16 @@ export default function App() {
   const [wallet, setWallet] = useState<PlayerWalletSnapshot>(() => emptyWallet());
   const [adminDashboard, setAdminDashboard] = useState<AdminDashboardSnapshot | null>(null);
 
+  // Mobile Touch Controls & customizable HUD Layout Editor state
+  const [touchControlsEnabled, setTouchControlsEnabled] = useState<boolean>(() => {
+    const saved = loadTouchControlsPref();
+    return saved !== null ? saved : isTouchPreferredDevice();
+  });
+  const [layoutEditorOpen, setLayoutEditorOpen] = useState(false);
+  const [hudLayout, setHudLayout] = useState<HudLayoutState>(() => {
+    return loadCachedHudLayout('guest') ?? createPresetLayout('two_finger');
+  });
+
   const authUserRef = useRef<AuthUser | null>(null);
   authUserRef.current = authUser;
   const authTokenRef = useRef<string | null>(null);
@@ -88,6 +111,7 @@ export default function App() {
     const engine = new MobaGameEngine(mountRef.current, (nextSnap) => {
       setSnap(nextSnap);
     });
+    engine.setTouchMode(touchControlsEnabled);
     engineRef.current = engine;
 
     return () => {
@@ -95,6 +119,45 @@ export default function App() {
       engineRef.current = null;
     };
   }, []);
+
+  // Keep engine touch mode synchronized with toggle
+  useEffect(() => {
+    engineRef.current?.setTouchMode(touchControlsEnabled);
+  }, [touchControlsEnabled]);
+
+  // Auto-enable/disable touch controls on viewport resize when no manual override is saved
+  useEffect(() => {
+    const onResize = () => {
+      if (loadTouchControlsPref() !== null) return;
+      setTouchControlsEnabled(isTouchPreferredDevice());
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // Load cached HUD layout whenever active account changes
+  useEffect(() => {
+    const scopeKey = authUser?.userId ?? 'guest';
+    const cached = loadCachedHudLayout(scopeKey);
+    if (cached) {
+      setHudLayout(cached);
+    }
+    if (!authUser) return;
+
+    let alive = true;
+    fetchHudLayout(authTokenRef.current)
+      .then((res) => {
+        if (!alive || !res.layout) return;
+        setHudLayout(res.layout);
+        saveCachedHudLayout(authUser.userId, res.layout);
+      })
+      .catch(() => {
+        // Offline or unreachable — keep cached/default layout
+      });
+    return () => {
+      alive = false;
+    };
+  }, [authUser?.userId]);
 
   // Connect real-time Cash Shop WebSocket & restore active session on mount
   useEffect(() => {
@@ -377,6 +440,64 @@ export default function App() {
     engineRef.current?.setScoreboardOpen(open);
   };
 
+  const handleToggleTouchControls = () => {
+    setTouchControlsEnabled((prev) => {
+      const next = !prev;
+      saveTouchControlsPref(next);
+      return next;
+    });
+  };
+
+  const handleOpenLayoutEditor = () => {
+    setShopOpen(false);
+    setScoreboardOpen(false);
+    engineRef.current?.setShopOpen(false);
+    engineRef.current?.setScoreboardOpen(false);
+    engineRef.current?.setLayoutEditorOpen(true);
+    setLayoutEditorOpen(true);
+  };
+
+  const handleCloseLayoutEditor = () => {
+    setLayoutEditorOpen(false);
+    engineRef.current?.setLayoutEditorOpen(false);
+  };
+
+  const handleSaveHudLayout = async (nextLayout: HudLayoutState) => {
+    const scopeKey = authUserRef.current?.userId ?? 'guest';
+    setHudLayout(nextLayout);
+    saveCachedHudLayout(scopeKey, nextLayout);
+    if (authUserRef.current) {
+      try {
+        const res = await saveHudLayout(nextLayout, authTokenRef.current);
+        setHudLayout(res.layout);
+        saveCachedHudLayout(scopeKey, res.layout);
+      } catch {
+        // Local cache already saved cleanly
+      }
+    }
+    handleCloseLayoutEditor();
+  };
+
+  const handleTouchMove = useCallback((x: number, y: number) => {
+    engineRef.current?.setTouchMove(x, y);
+  }, []);
+
+  const handleTouchLookDelta = useCallback((dx: number, dy: number) => {
+    engineRef.current?.addTouchLookDelta(dx, dy);
+  }, []);
+
+  const handleTouchFireChange = useCallback((active: boolean) => {
+    engineRef.current?.setTouchFire(active);
+  }, []);
+
+  const handleTouchSecondaryChange = useCallback((active: boolean) => {
+    engineRef.current?.setTouchSecondary(active);
+  }, []);
+
+  const handleTouchJump = useCallback(() => {
+    engineRef.current?.triggerTouchJump();
+  }, []);
+
   // ==================== Cash Shop & Admin handlers ====================
   const handleRefreshAdminDashboard = useCallback(async () => {
     if (authUserRef.current?.role !== 'admin') return;
@@ -494,6 +615,9 @@ export default function App() {
                 setAdminOpen(true);
               }
             }}
+            touchControlsEnabled={touchControlsEnabled}
+            onToggleTouchControls={handleToggleTouchControls}
+            onOpenLayoutEditor={handleOpenLayoutEditor}
             onLogout={() => {
               void handleLogout();
             }}
@@ -552,7 +676,25 @@ export default function App() {
             onCastSkill={(k) => engineRef.current?.castPlayerSkill(k)}
             onRecall={() => engineRef.current?.triggerRecall()}
             onLockPointer={() => engineRef.current?.requestPointerLock()}
+            touchControlsEnabled={touchControlsEnabled}
+            onToggleTouchControls={handleToggleTouchControls}
+            onOpenLayoutEditor={handleOpenLayoutEditor}
           />
+
+          {touchControlsEnabled && snap.alive && !shopOpen && !scoreboardOpen && !layoutEditorOpen && (
+            <MobileControls
+              snap={snap}
+              layout={hudLayout}
+              onMove={handleTouchMove}
+              onLookDelta={handleTouchLookDelta}
+              onFireChange={handleTouchFireChange}
+              onSecondaryChange={handleTouchSecondaryChange}
+              onJump={handleTouchJump}
+              onCastSkill={(k) => engineRef.current?.castPlayerSkill(k)}
+              onRecall={() => engineRef.current?.triggerRecall()}
+              onOpenShop={() => toggleShop(true)}
+            />
+          )}
 
           {shopOpen && (
             <ShopModal
@@ -578,6 +720,16 @@ export default function App() {
       {/* End screen */}
       {!gateOpen && snap && snap.phase === 'ended' && (
         <EndScreen snap={snap} onReplay={handleStart} onMenu={handleMenu} />
+      )}
+
+      {/* Customizable HUD Layout Editor ("ปรับปุ่ม") — accessible from Lobby & Mid-match */}
+      {!gateOpen && layoutEditorOpen && (
+        <HudLayoutEditor
+          initialLayout={hudLayout}
+          isGuest={isGuest || !authUser}
+          onSave={handleSaveHudLayout}
+          onCancel={handleCloseLayoutEditor}
+        />
       )}
     </div>
   );

@@ -1,4 +1,4 @@
-import { Coins, Eye, Plus, RotateCcw, ShoppingBag, User, Volume2, VolumeX } from 'lucide-react';
+import { Coins, Eye, Plus, RotateCcw, ShoppingBag, SlidersHorizontal, Smartphone, User, Volume2, VolumeX } from 'lucide-react';
 import { HEROES, RECALL_DURATION, getItemById } from '../game/constants';
 import { HERO_PORTRAITS } from '../game/portraits';
 import type { CameraMode, HudSnapshot, SkillKey } from '../game/types';
@@ -16,6 +16,9 @@ interface HudOverlayProps {
   onCastSkill: (key: SkillKey) => void;
   onRecall: () => void;
   onLockPointer: () => void;
+  touchControlsEnabled: boolean;
+  onToggleTouchControls: () => void;
+  onOpenLayoutEditor: () => void;
 }
 
 function formatClock(sec: number): string {
@@ -36,6 +39,9 @@ export function HudOverlay({
   onCastSkill,
   onRecall,
   onLockPointer,
+  touchControlsEnabled,
+  onToggleTouchControls,
+  onOpenLayoutEditor,
 }: HudOverlayProps) {
   const hero = HEROES[snap.playerHeroId];
   const hpPct = Math.max(0, Math.min(100, (snap.hp / Math.max(1, snap.maxHp)) * 100));
@@ -228,8 +234,8 @@ export function HudOverlay({
         </div>
       )}
 
-      {/* Pointer lock click hint */}
-      {snap.alive && !snap.pointerLocked && (
+      {/* Pointer lock click hint (desktop mouse mode only) */}
+      {snap.alive && !snap.pointerLocked && !touchControlsEnabled && (
         <button
           onClick={onLockPointer}
           className="pointer-events-auto fixed left-1/2 bottom-28 -translate-x-1/2 px-3.5 py-1.5 rounded-md bg-slate-950/85 border border-slate-600 text-[11px] text-slate-200 hover:border-amber-400 cursor-pointer"
@@ -241,10 +247,16 @@ export function HudOverlay({
       )}
 
       {/* Top Center Scoreboard Strip */}
-      <div className="fixed top-3 left-1/2 -translate-x-1/2 flex items-center gap-4 px-5 py-2 rounded-xl bg-slate-950/88 border border-slate-700/90 shadow-lg">
+      <div
+        className={`fixed flex items-center rounded-xl bg-slate-950/88 border border-slate-700/90 shadow-lg ${
+          touchControlsEnabled
+            ? 'top-2 left-2 sm:left-1/2 sm:-translate-x-1/2 gap-2 px-2.5 py-1'
+            : 'top-3 left-1/2 -translate-x-1/2 gap-4 px-5 py-2'
+        }`}
+      >
         {/* Blue side */}
-        <div className="flex items-center gap-2.5">
-          <div className="w-16">
+        <div className="flex items-center gap-1.5 sm:gap-2.5">
+          <div className={touchControlsEnabled ? 'w-10 hidden sm:block' : 'w-16'}>
             <div className="text-[9px] text-sky-300 text-right mb-0.5 tabular-nums">
               ป้อม {snap.blueTowersLeft}
             </div>
@@ -255,23 +267,39 @@ export function HudOverlay({
               />
             </div>
           </div>
-          <span className="font-display font-bold text-2xl text-sky-400 tabular-nums">{snap.blueKills}</span>
+          <span
+            className={`font-display font-bold text-sky-400 tabular-nums ${
+              touchControlsEnabled ? 'text-lg' : 'text-2xl'
+            }`}
+          >
+            {snap.blueKills}
+          </span>
         </div>
 
         {/* Clock & wave */}
-        <div className="text-center px-2 border-x border-slate-800">
-          <div className="font-display font-bold text-sm text-white tabular-nums">
+        <div className="text-center px-1.5 sm:px-2 border-x border-slate-800">
+          <div
+            className={`font-display font-bold text-white tabular-nums ${
+              touchControlsEnabled ? 'text-xs' : 'text-sm'
+            }`}
+          >
             {formatClock(snap.matchTime)}
           </div>
-          <div className="text-[10px] text-slate-400 tabular-nums whitespace-nowrap">
-            มินเนียน {snap.nextWaveIn}วิ
+          <div className="text-[9px] text-slate-400 tabular-nums whitespace-nowrap">
+            {touchControlsEnabled ? `${snap.nextWaveIn}วิ` : `มินเนียน ${snap.nextWaveIn}วิ`}
           </div>
         </div>
 
         {/* Red side */}
-        <div className="flex items-center gap-2.5">
-          <span className="font-display font-bold text-2xl text-rose-400 tabular-nums">{snap.redKills}</span>
-          <div className="w-16">
+        <div className="flex items-center gap-1.5 sm:gap-2.5">
+          <span
+            className={`font-display font-bold text-rose-400 tabular-nums ${
+              touchControlsEnabled ? 'text-lg' : 'text-2xl'
+            }`}
+          >
+            {snap.redKills}
+          </span>
+          <div className={touchControlsEnabled ? 'w-10 hidden sm:block' : 'w-16'}>
             <div className="text-[9px] text-rose-300 mb-0.5 tabular-nums">
               ป้อม {snap.redTowersLeft}
             </div>
@@ -285,9 +313,13 @@ export function HudOverlay({
         </div>
       </div>
 
-      {/* Top Left Kill Feed */}
-      <div className="fixed top-3 left-3 flex flex-col gap-1.5 max-w-[260px]">
-        {snap.killFeed.map((k) => (
+      {/* Top Left Kill Feed (desktop) */}
+      <div
+        className={`fixed top-3 left-3 flex flex-col gap-1.5 max-w-[260px] ${
+          touchControlsEnabled ? 'hidden sm:flex top-[184px] max-w-[180px]' : ''
+        }`}
+      >
+        {snap.killFeed.slice(0, touchControlsEnabled ? 2 : 5).map((k) => (
           <div
             key={k.id}
             className={`px-2.5 py-1 rounded-md text-[11px] font-medium border bg-slate-950/85 ${
@@ -300,8 +332,12 @@ export function HudOverlay({
       </div>
 
       {/* Top Right K/D/A + Quick actions */}
-      <div className="fixed top-3 right-3 flex flex-col items-end gap-2">
-        <div className="pointer-events-auto flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-950/88 border border-slate-700/90 text-xs tabular-nums">
+      <div className={`fixed flex flex-col items-end gap-1.5 ${touchControlsEnabled ? 'top-2 right-2' : 'top-3 right-3 gap-2'}`}>
+        <div
+          className={`pointer-events-auto flex items-center gap-1.5 rounded-lg bg-slate-950/88 border border-slate-700/90 tabular-nums ${
+            touchControlsEnabled ? 'px-2 py-0.5 text-[10px]' : 'px-3 py-1.5 text-xs gap-2'
+          }`}
+        >
           <span className="text-white font-display font-semibold">
             {snap.kills} / {snap.deaths} / {snap.assists}
           </span>
@@ -309,7 +345,7 @@ export function HudOverlay({
           <span className="text-slate-300">CS {snap.cs}</span>
         </div>
 
-        <div className="pointer-events-auto flex items-center gap-1.5">
+        <div className="pointer-events-auto flex items-center gap-1">
           {/* 2-mode camera switcher: 1st-Person / 3rd-Person (hotkey V) */}
           <div
             className="flex items-center p-0.5 rounded-md bg-slate-950/88 border border-slate-700"
@@ -319,42 +355,75 @@ export function HudOverlay({
             <button
               onClick={() => onSelectCamera('first')}
               title="มุมมองบุคคลที่ 1 (กด V เพื่อสลับ)"
-              className={`px-2 py-1 rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+              className={`rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+                touchControlsEnabled ? 'p-1' : 'px-2 py-1'
+              } ${
                 snap.cameraMode === 'first'
                   ? 'bg-sky-500 text-slate-950 font-semibold'
                   : 'text-slate-300 hover:text-white'
               }`}
             >
-              <Eye className="w-3 h-3" />
-              <span>บุคคลที่ 1</span>
+              <Eye className="w-3.5 h-3.5" />
+              {!touchControlsEnabled && <span>บุคคลที่ 1</span>}
             </button>
             <button
               onClick={() => onSelectCamera('third')}
               title="มุมมองบุคคลที่ 3 (กด V เพื่อสลับ)"
-              className={`px-2 py-1 rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+              className={`rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+                touchControlsEnabled ? 'p-1' : 'px-2 py-1'
+              } ${
                 snap.cameraMode === 'third'
                   ? 'bg-sky-500 text-slate-950 font-semibold'
                   : 'text-slate-300 hover:text-white'
               }`}
             >
-              <User className="w-3 h-3" />
-              <span>บุคคลที่ 3</span>
+              <User className="w-3.5 h-3.5" />
+              {!touchControlsEnabled && <span>บุคคลที่ 3</span>}
             </button>
           </div>
 
           <button
             onClick={onOpenShop}
-            className="px-2.5 py-1.5 rounded-md bg-slate-950/88 border border-slate-700 hover:border-amber-400 text-[11px] text-amber-300 cursor-pointer flex items-center gap-1"
+            className={`rounded-md bg-slate-950/88 border border-slate-700 hover:border-amber-400 text-[11px] text-amber-300 cursor-pointer flex items-center gap-1 ${
+              touchControlsEnabled ? 'p-1.5' : 'px-2.5 py-1.5'
+            }`}
             title="ร้านค้า (P)"
+            aria-label="ร้านค้า"
           >
             <ShoppingBag className="w-3.5 h-3.5" />
-            <span>ร้านค้า (P)</span>
+            {!touchControlsEnabled && <span>ร้านค้า (P)</span>}
           </button>
           <button
             onClick={onOpenScoreboard}
-            className="px-2.5 py-1.5 rounded-md bg-slate-950/88 border border-slate-700 hover:border-slate-500 text-[11px] text-slate-200 cursor-pointer"
+            className={`rounded-md bg-slate-950/88 border border-slate-700 hover:border-slate-500 text-[11px] text-slate-200 cursor-pointer ${
+              touchControlsEnabled ? 'px-1.5 py-1 font-display font-bold' : 'px-2.5 py-1.5'
+            }`}
+            title="คะแนน (Tab)"
           >
-            คะแนน (Tab)
+            {touchControlsEnabled ? 'TAB' : 'คะแนน (Tab)'}
+          </button>
+          <button
+            onClick={onToggleTouchControls}
+            data-touch-toggle="hud"
+            className={`p-1.5 rounded-md border cursor-pointer ${
+              touchControlsEnabled
+                ? 'bg-sky-950/90 border-sky-400 text-sky-200'
+                : 'bg-slate-950/88 border-slate-700 hover:border-sky-400 text-slate-300'
+            }`}
+            title={touchControlsEnabled ? 'ปิดปุ่มสัมผัส' : 'เปิดปุ่มสัมผัส'}
+            aria-label="เปิดหรือปิดปุ่มสัมผัส"
+            aria-pressed={touchControlsEnabled}
+          >
+            <Smartphone className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={onOpenLayoutEditor}
+            data-open-hud-editor="hud"
+            className="p-1.5 rounded-md bg-slate-950/88 border border-amber-500/50 hover:border-amber-300 text-amber-200 cursor-pointer"
+            title="ปรับตำแหน่งปุ่ม"
+            aria-label="ปรับตำแหน่งปุ่ม"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
           </button>
           <button
             onClick={onToggleMute}
@@ -374,11 +443,19 @@ export function HudOverlay({
         </div>
       </div>
 
-      {/* Bottom Left: Hero Portrait / HP / Mana / Level / Stats */}
-      <div className="fixed bottom-3 left-3 w-80 rounded-xl bg-slate-950/90 border border-slate-700/90 p-3 shadow-lg flex items-center gap-3">
+      {/* Bottom Left (desktop) / Top Left compact (touch mode): Hero Portrait / HP / Mana / Level */}
+      <div
+        className={`fixed rounded-xl bg-slate-950/90 border border-slate-700/90 shadow-lg flex items-center ${
+          touchControlsEnabled
+            ? 'top-[62px] sm:top-2 left-2 w-[158px] sm:w-[196px] p-1.5 gap-2'
+            : 'bottom-3 left-3 w-80 p-3 gap-3'
+        }`}
+      >
         {/* Cropped circular hero avatar matching attached model sheets */}
         <div
-          className="relative w-14 h-14 rounded-full border-2 border-amber-400 overflow-hidden shrink-0"
+          className={`relative rounded-full border-2 border-amber-400 overflow-hidden shrink-0 ${
+            touchControlsEnabled ? 'w-10 h-10' : 'w-14 h-14'
+          }`}
           style={{ backgroundColor: HERO_PORTRAITS[snap.playerHeroId].bg }}
         >
           <svg
@@ -393,18 +470,30 @@ export function HudOverlay({
               height={HERO_PORTRAITS[snap.playerHeroId].height}
             />
           </svg>
-          <span className="absolute bottom-0 right-0 w-5 h-5 rounded-tl-md bg-amber-400 text-slate-950 font-display font-bold text-[10px] flex items-center justify-center tabular-nums">
+          <span
+            className={`absolute bottom-0 right-0 rounded-tl-md bg-amber-400 text-slate-950 font-display font-bold flex items-center justify-center tabular-nums ${
+              touchControlsEnabled ? 'w-4 h-4 text-[9px]' : 'w-5 h-5 text-[10px]'
+            }`}
+          >
             {snap.level}
           </span>
         </div>
 
         <div className="flex-1 min-w-0">
-          <div className="flex items-center justify-between mb-1.5">
+          <div className={`flex items-center justify-between ${touchControlsEnabled ? 'mb-0.5' : 'mb-1.5'}`}>
             <div className="min-w-0">
-              <div className="font-display font-bold text-sm text-white leading-tight truncate">{hero.title}</div>
-              <div className="text-[10px] text-slate-400 truncate">
-                {snap.inBase ? 'กำลังฟื้นฟูที่ฐาน' : `AD ${snap.stats.damage} · เกราะ ${snap.stats.armor}`}
+              <div
+                className={`font-display font-bold text-white leading-tight truncate ${
+                  touchControlsEnabled ? 'text-[11px]' : 'text-sm'
+                }`}
+              >
+                {hero.title}
               </div>
+              {!touchControlsEnabled && (
+                <div className="text-[10px] text-slate-400 truncate">
+                  {snap.inBase ? 'กำลังฟื้นฟูที่ฐาน' : `AD ${snap.stats.damage} · เกราะ ${snap.stats.armor}`}
+                </div>
+              )}
             </div>
           </div>
 
@@ -434,8 +523,12 @@ export function HudOverlay({
         </div>
       </div>
 
-      {/* Bottom Center: Skills Q / E / R + Recall B */}
-      <div className="pointer-events-auto fixed bottom-3 left-1/2 -translate-x-1/2 flex items-end gap-2 px-3 py-2.5 rounded-xl bg-slate-950/90 border border-slate-700/90 shadow-lg">
+      {/* Bottom Center: Skills Q / E / R + Recall B (hidden in touch mode where draggable buttons are active) */}
+      <div
+        className={`pointer-events-auto fixed bottom-3 left-1/2 -translate-x-1/2 items-end gap-2 px-3 py-2.5 rounded-xl bg-slate-950/90 border border-slate-700/90 shadow-lg ${
+          touchControlsEnabled ? 'hidden' : 'flex'
+        }`}
+      >
         {/* RMB indicator */}
         <div className="relative w-12 h-14 rounded-lg bg-slate-900 border border-slate-700 flex flex-col items-center justify-center text-center">
           <span className="text-[9px] text-slate-400 font-display">RMB</span>
@@ -514,36 +607,51 @@ export function HudOverlay({
         </button>
       </div>
 
-      {/* Bottom Right: Gold + Items + Minimap */}
-      <div className="fixed bottom-3 right-3 flex items-end gap-2.5">
-        <div className="pointer-events-auto flex flex-col items-end gap-2">
-          <button
-            onClick={onOpenShop}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950/90 border border-amber-400/70 text-amber-300 font-display font-bold text-sm tabular-nums hover:bg-slate-900 cursor-pointer"
-          >
-            <Coins className="w-4 h-4" />
-            <span>{snap.gold}</span>
-          </button>
-
-          <div className="grid grid-cols-3 gap-1 p-1.5 rounded-lg bg-slate-950/90 border border-slate-700">
-            {Array.from({ length: 6 }).map((_, idx) => {
-              const it = snap.items[idx] ? getItemById(snap.items[idx]) : undefined;
-              return (
-                <div
-                  key={idx}
-                  title={it?.name ?? 'ช่องว่าง'}
-                  className="w-7 h-7 rounded border border-slate-700 flex items-center justify-center text-[10px] font-bold text-slate-950"
-                  style={{ backgroundColor: it ? it.color : 'rgba(15,23,42,0.8)' }}
-                >
-                  {it ? it.name.slice(0, 1) : ''}
-                </div>
-              );
-            })}
+      {/* Bottom Right (desktop) / Compact top-right corner strip (touch mode): Gold + Items + Minimap */}
+      {touchControlsEnabled ? (
+        <div className="fixed top-[132px] sm:top-[80px] left-2 flex items-center gap-2 pointer-events-auto">
+          <Minimap entities={snap.minimap} visionCircles={snap.minimapVision} size={82} />
+          <div className="flex flex-col gap-1">
+            <button
+              onClick={onOpenShop}
+              className="flex items-center gap-1 px-2 py-1 rounded-md bg-slate-950/90 border border-amber-400/70 text-amber-300 font-display font-bold text-xs tabular-nums cursor-pointer"
+            >
+              <Coins className="w-3.5 h-3.5" />
+              <span>{snap.gold}</span>
+            </button>
           </div>
         </div>
+      ) : (
+        <div className="fixed bottom-3 right-3 flex items-end gap-2.5">
+          <div className="pointer-events-auto flex flex-col items-end gap-2">
+            <button
+              onClick={onOpenShop}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950/90 border border-amber-400/70 text-amber-300 font-display font-bold text-sm tabular-nums hover:bg-slate-900 cursor-pointer"
+            >
+              <Coins className="w-4 h-4" />
+              <span>{snap.gold}</span>
+            </button>
 
-        <Minimap entities={snap.minimap} visionCircles={snap.minimapVision} size={152} />
-      </div>
+            <div className="grid grid-cols-3 gap-1 p-1.5 rounded-lg bg-slate-950/90 border border-slate-700">
+              {Array.from({ length: 6 }).map((_, idx) => {
+                const it = snap.items[idx] ? getItemById(snap.items[idx]) : undefined;
+                return (
+                  <div
+                    key={idx}
+                    title={it?.name ?? 'ช่องว่าง'}
+                    className="w-7 h-7 rounded border border-slate-700 flex items-center justify-center text-[10px] font-bold text-slate-950"
+                    style={{ backgroundColor: it ? it.color : 'rgba(15,23,42,0.8)' }}
+                  >
+                    {it ? it.name.slice(0, 1) : ''}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <Minimap entities={snap.minimap} visionCircles={snap.minimapVision} size={152} />
+        </div>
+      )}
     </div>
   );
 }

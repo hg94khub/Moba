@@ -11,6 +11,8 @@ import {
   Shield,
   ShieldCheck,
   ShoppingBag,
+  SlidersHorizontal,
+  Smartphone,
   Sparkles,
   Swords,
   Syringe,
@@ -58,6 +60,9 @@ interface StartMenuProps {
   onToggleMute: () => void;
   onOpenCashShop: (tab?: 'topup' | 'skins' | 'history') => void;
   onOpenAdmin: () => void;
+  touchControlsEnabled: boolean;
+  onToggleTouchControls: () => void;
+  onOpenLayoutEditor: () => void;
   onLogout: () => void;
   onStart: () => void;
   onUiClick?: () => void;
@@ -87,6 +92,9 @@ export function StartMenu({
   onToggleMute,
   onOpenCashShop,
   onOpenAdmin,
+  touchControlsEnabled,
+  onToggleTouchControls,
+  onOpenLayoutEditor,
   onLogout,
   onStart,
   onUiClick,
@@ -323,6 +331,41 @@ export function StartMenu({
                 <span className="hidden sm:inline">แผงแอดมิน</span>
               </button>
             )}
+            <button
+              type="button"
+              data-touch-toggle="lobby"
+              onClick={() => {
+                onUiClick?.();
+                onToggleTouchControls();
+              }}
+              aria-pressed={touchControlsEnabled}
+              title={touchControlsEnabled ? 'ปิดปุ่มสัมผัสมือถือ' : 'เปิดปุ่มสัมผัสมือถือ'}
+              className={`flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg border transition-colors text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-amber-400 ${
+                touchControlsEnabled
+                  ? 'border-sky-400/70 text-sky-200'
+                  : 'border-slate-700/80 text-slate-300 hover:border-sky-400/50 hover:text-white'
+              }`}
+              style={{
+                backgroundColor: touchControlsEnabled ? 'rgba(12,42,68,0.88)' : 'rgba(10,16,32,0.82)',
+              }}
+            >
+              <Smartphone className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden xl:inline">{touchControlsEnabled ? 'สัมผัส: เปิด' : 'สัมผัส: ปิด'}</span>
+            </button>
+            <button
+              type="button"
+              data-open-hud-editor="lobby"
+              onClick={() => {
+                onUiClick?.();
+                onOpenLayoutEditor();
+              }}
+              title="ปรับตำแหน่งปุ่มบนหน้าจอ"
+              className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg border border-amber-500/40 text-amber-200 hover:border-amber-300 hover:text-white transition-colors text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-amber-400"
+              style={{ backgroundColor: 'rgba(18,22,38,0.86)' }}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden md:inline">ปรับปุ่ม</span>
+            </button>
             <button
               type="button"
               onClick={onToggleMute}

@@ -240,3 +240,34 @@ test('player registration persists isolated wallets and enforces strict role sep
     assert.equal(store.getSession(sAdmin.token)?.role, 'admin');
   }
 });
+
+test('per-user HUD layout is sanitized and isolated between player accounts', () => {
+  const store = new CashStore({ disableDisk: true });
+  const p1 = store.registerPlayer({ username: 'touch_one', password: 'Password123!' }, {});
+  const p2 = store.registerPlayer({ username: 'touch_two', password: 'Password123!' }, {});
+
+  assert.equal(store.getPlayerHudLayout(p1.user.userId), null);
+
+  const saved = store.savePlayerHudLayout(p1.user.userId, {
+    presetId: 'four_finger_claw',
+    snapToGrid: false,
+    gridStepPct: 4,
+    controls: {
+      fire: { x: 200, y: -10, scale: 9, opacity: 0.01, visible: false, locked: true },
+      recall: { x: 48, y: 80, scale: 0.9, opacity: 0.7, visible: false, locked: false },
+    },
+  });
+
+  assert.equal(saved.presetId, 'four_finger_claw');
+  assert.equal(saved.controls.fire.x, 97);
+  assert.equal(saved.controls.fire.y, 5);
+  assert.equal(saved.controls.fire.scale, 1.6);
+  assert.equal(saved.controls.fire.opacity, 0.25);
+  assert.equal(saved.controls.fire.visible, true); // required control cannot be hidden
+  assert.equal(saved.controls.fire.locked, true);
+  assert.equal(saved.controls.recall.visible, false); // optional control can be hidden
+
+  assert.deepEqual(store.getPlayerHudLayout(p1.user.userId), saved);
+  assert.equal(store.getPlayerHudLayout(p2.user.userId), null);
+});
+
