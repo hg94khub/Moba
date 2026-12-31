@@ -251,6 +251,7 @@ app.get('/api/auth/me', (req, res) => {
       user: null,
       adminConfigured: cfg.configured,
       adminEnvManaged: cfg.envManaged,
+      adminSetupEnabled: !cfg.configured && cfg.setupKeyRequired,
     });
     return;
   }
@@ -260,6 +261,7 @@ app.get('/api/auth/me', (req, res) => {
     wallet: store.getPlayerSnapshot(session.userId),
     adminConfigured: cfg.configured,
     adminEnvManaged: cfg.envManaged,
+    adminSetupEnabled: !cfg.configured && cfg.setupKeyRequired,
   });
 });
 
@@ -428,6 +430,7 @@ app.get('/api/admin/status', (req, res) => {
     authenticated: isAdmin,
     username: isAdmin ? session.username : null,
     role: session?.role ?? null,
+    setupKeyEnabled: cfg.setupKeyRequired,
   });
 });
 
@@ -442,8 +445,8 @@ app.post('/api/admin/setup', (req, res) => {
     return;
   }
   try {
-    const { username, password } = req.body ?? {};
-    const adminUser = store.claimInitialAdmin(username, password, process.env);
+    const { username, password, setupKey } = req.body ?? {};
+    const adminUser = store.claimInitialAdmin(username, password, process.env, setupKey);
     clearRateLimit(ip);
     const session = store.createAuthSession(adminUser);
     setSessionCookie(req, res, session.token);

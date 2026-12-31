@@ -19,6 +19,18 @@ function stripTrailingSlash(url: string): string {
   return url.replace(/\/+$/, '');
 }
 
+function unwrapUrlCandidate(rawUrl: string): string {
+  let s = rawUrl.trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.slice(1, -1).trim();
+  }
+  const mdMatch = /^\[[^\]]*\]\(([^)\s]+)\)$/.exec(s);
+  if (mdMatch?.[1]) {
+    s = mdMatch[1].trim();
+  }
+  return s;
+}
+
 function readViteEnv(key: 'VITE_CASH_API_URL' | 'VITE_CASH_WS_URL'): string {
   try {
     const env = import.meta.env as Record<string, string | undefined> | undefined;
@@ -29,11 +41,20 @@ function readViteEnv(key: 'VITE_CASH_API_URL' | 'VITE_CASH_WS_URL'): string {
 }
 
 export function normalizeCashApiUrl(rawUrl: string): string {
-  return stripTrailingSlash(rawUrl.trim());
+  const candidate = unwrapUrlCandidate(rawUrl);
+  if (!candidate) return '';
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    const pathname = parsed.pathname === '/' ? '' : parsed.pathname;
+    return stripTrailingSlash(`${parsed.origin}${pathname}`);
+  } catch {
+    return '';
+  }
 }
 
 export function normalizeCashWsUrl(rawUrl: string, playerId?: string): string {
-  const trimmed = rawUrl.trim();
+  const trimmed = unwrapUrlCandidate(rawUrl);
   if (!trimmed) {
     return playerId
       ? `${DEFAULT_CASH_WS_URL}/ws/cash?playerId=${encodeURIComponent(playerId)}`
@@ -41,14 +62,23 @@ export function normalizeCashWsUrl(rawUrl: string, playerId?: string): string {
   }
   const hasQuery = trimmed.includes('?');
   const [basePart, queryPart] = hasQuery ? trimmed.split('?', 2) : [trimmed, ''];
-  const cleanBase = stripTrailingSlash(basePart);
-  // Append /ws/cash only when URL points to origin root (e.g. ws://localhost:8787)
+  let cleanBase = stripTrailingSlash(basePart);
   let needsPath = false;
   try {
     const parsed = new URL(cleanBase);
+    if (parsed.protocol === 'http:') parsed.protocol = 'ws:';
+    else if (parsed.protocol === 'https:') parsed.protocol = 'wss:';
+    else if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
+      return playerId
+        ? `${DEFAULT_CASH_WS_URL}/ws/cash?playerId=${encodeURIComponent(playerId)}`
+        : `${DEFAULT_CASH_WS_URL}/ws/cash`;
+    }
     needsPath = parsed.pathname === '/' || parsed.pathname === '';
+    cleanBase = stripTrailingSlash(parsed.toString());
   } catch {
-    needsPath = false;
+    return playerId
+      ? `${DEFAULT_CASH_WS_URL}/ws/cash?playerId=${encodeURIComponent(playerId)}`
+      : `${DEFAULT_CASH_WS_URL}/ws/cash`;
   }
   const withPath = needsPath ? `${cleanBase}/ws/cash` : cleanBase;
   const params = new URLSearchParams(queryPart);
@@ -57,9 +87,26 @@ export function normalizeCashWsUrl(rawUrl: string, playerId?: string): string {
   return qs ? `${withPath}?${qs}` : withPath;
 }
 
+function shouldUseSameOriginOnCurrentHost(normalizedUrl: string): boolean {
+  if (!normalizedUrl || typeof window === 'undefined' || !window.location.origin.startsWith('http')) {
+    return false;
+  }
+  try {
+    const parsed = new URL(normalizedUrl);
+    if (parsed.host === window.location.host) return true;
+    const isLocalWindow = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+    const isAiStudioRunApp = parsed.hostname.endsWith('.run.app');
+    return isLocalWindow && isAiStudioRunApp;
+  } catch {
+    return false;
+  }
+}
+
 export function getCashApiBaseUrl(): string {
-  const configured = readViteEnv('VITE_CASH_API_URL');
-  if (configured) return normalizeCashApiUrl(configured);
+  const configured = normalizeCashApiUrl(readViteEnv('VITE_CASH_API_URL'));
+  if (configured && !shouldUseSameOriginOnCurrentHost(configured)) {
+    return configured;
+  }
   // In full-stack preview/hosted builds served by server.ts, prefer same-origin /api so live preview works immediately.
   if (typeof window !== 'undefined' && window.location.origin.startsWith('http')) {
     return '';
@@ -68,8 +115,11 @@ export function getCashApiBaseUrl(): string {
 }
 
 export function getCashWsUrl(): string {
-  const configured = readViteEnv('VITE_CASH_WS_URL');
-  if (configured) return normalizeCashWsUrl(configured);
+  const rawWs = readViteEnv('VITE_CASH_WS_URL');
+  const configured = rawWs ? normalizeCashWsUrl(rawWs) : '';
+  if (configured && !shouldUseSameOriginOnCurrentHost(configured)) {
+    return configured;
+  }
   if (typeof window !== 'undefined' && window.location.host) {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${proto}//${window.location.host}/ws/cash`;
@@ -84,23 +134,26 @@ export function getCashEndpointInfo(): {
   defaultApiUrl: string;
   defaultWsUrl: string;
 } {
-  const envApi = readViteEnv('VITE_CASH_API_URL');
-  const envWs = readViteEnv('VITE_CASH_WS_URL');
+  const envApi = normalizeCashApiUrl(readViteEnv('VITE_CASH_API_URL'));
+  const rawWs = readViteEnv('VITE_CASH_WS_URL');
+  const envWs = rawWs ? normalizeCashWsUrl(rawWs) : '';
   const sameOrigin = typeof window !== 'undefined' && window.location.host;
-  const apiLabel = envApi
-    ? normalizeCashApiUrl(envApi)
+  const effectiveApiOverride = envApi && !shouldUseSameOriginOnCurrentHost(envApi) ? envApi : '';
+  const effectiveWsOverride = envWs && !shouldUseSameOriginOnCurrentHost(envWs) ? envWs : '';
+  const apiLabel = effectiveApiOverride
+    ? effectiveApiOverride
     : sameOrigin
     ? `${window.location.origin} (default: ${DEFAULT_CASH_API_URL})`
     : DEFAULT_CASH_API_URL;
-  const wsLabel = envWs
-    ? stripTrailingSlash(envWs)
+  const wsLabel = effectiveWsOverride
+    ? effectiveWsOverride
     : sameOrigin
     ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws/cash`
     : `${DEFAULT_CASH_WS_URL}/ws/cash`;
   return {
     apiLabel,
     wsLabel,
-    usingEnvOverride: Boolean(envApi || envWs),
+    usingEnvOverride: Boolean(effectiveApiOverride || effectiveWsOverride),
     defaultApiUrl: DEFAULT_CASH_API_URL,
     defaultWsUrl: DEFAULT_CASH_WS_URL,
   };
@@ -251,6 +304,7 @@ export function fetchAdminStatus(token?: string | null): Promise<AdminStatusResp
 export function setupInitialAdmin(input: {
   username: string;
   password: string;
+  setupKey: string;
 }): Promise<{ user: AuthUser; username: string; expiresAt: number; token: string; wallet: PlayerWalletSnapshot }> {
   return apiFetch('/api/admin/setup', { method: 'POST', body: input });
 }

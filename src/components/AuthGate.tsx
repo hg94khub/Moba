@@ -26,7 +26,7 @@ type AuthTab = 'login' | 'register';
 interface AuthGateProps {
   checkingSession: boolean;
   adminConfigured: boolean;
-  adminEnvManaged: boolean;
+  adminSetupEnabled: boolean;
   realtimeStatus: RealtimeStatus;
   onLogin: (username: string, password: string) => Promise<void>;
   onRegister: (input: {
@@ -34,7 +34,7 @@ interface AuthGateProps {
     password: string;
     displayName?: string;
   }) => Promise<void>;
-  onSetupAdmin: (username: string, password: string) => Promise<void>;
+  onSetupAdmin: (username: string, password: string, setupKey: string) => Promise<void>;
   onEnterGuest: () => void;
   onUiClick?: () => void;
 }
@@ -42,7 +42,7 @@ interface AuthGateProps {
 export function AuthGate({
   checkingSession,
   adminConfigured,
-  adminEnvManaged,
+  adminSetupEnabled,
   realtimeStatus,
   onLogin,
   onRegister,
@@ -57,12 +57,13 @@ export function AuthGate({
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [setupKey, setSetupKey] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const canClaimAdmin = !adminConfigured && !adminEnvManaged;
+  const canClaimAdmin = !adminConfigured && adminSetupEnabled;
   const wsOnline = realtimeStatus === 'connected';
   const endpointInfo = getCashEndpointInfo();
 
@@ -91,6 +92,10 @@ export function AuthGate({
         setError(pCheck.error);
         return;
       }
+      if (setupMode && !setupKey.trim()) {
+        setError('กรุณากรอกรหัสยืนยันตั้งค่าแอดมิน (ADMIN_SETUP_KEY)');
+        return;
+      }
       if (password !== confirmPassword) {
         setError('รหัสผ่านและยืนยันรหัสผ่านไม่ตรงกัน');
         return;
@@ -105,7 +110,7 @@ export function AuthGate({
     setBusy(true);
     try {
       if (setupMode) {
-        await onSetupAdmin(trimmedUser, password);
+        await onSetupAdmin(trimmedUser, password, setupKey.trim());
       } else if (tab === 'register') {
         await onRegister({
           username: trimmedUser,
@@ -118,6 +123,7 @@ export function AuthGate({
       onUiClick?.();
       setPassword('');
       setConfirmPassword('');
+      setSetupKey('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'ดำเนินการไม่สำเร็จ');
     } finally {
@@ -340,7 +346,7 @@ export function AuthGate({
                   <form onSubmit={handleSubmit} className="p-5 sm:p-6 flex flex-col gap-3.5">
                     {setupMode && (
                       <p className="text-xs text-rose-100/85 leading-relaxed bg-rose-500/10 border border-rose-500/30 rounded-xl px-3.5 py-2.5">
-                        ยังไม่ได้กำหนดบัญชีแอดมินบนเซิร์ฟเวอร์ (.env) กรุณาตั้งชื่อผู้ใช้และรหัสผ่านแอดมินเพื่อเปิดใช้สิทธิ์จัดการคำขอ (ล็อกถาวรเมื่อตั้งค่าเสร็จ)
+                        ต้องกรอกรหัสยืนยัน <span className="font-mono">ADMIN_SETUP_KEY</span> ที่กำหนดไว้บนเซิร์ฟเวอร์เพื่อเปิดใช้งานบัญชีแอดมินครั้งแรก (ล็อกถาวรเมื่อตั้งค่าเสร็จ)
                       </p>
                     )}
 
@@ -351,6 +357,22 @@ export function AuthGate({
                       >
                         {error}
                       </div>
+                    )}
+
+                    {setupMode && (
+                      <label className="flex flex-col gap-1 text-xs text-rose-200">
+                        <span>รหัสยืนยันตั้งค่าแอดมิน (Setup Key)</span>
+                        <input
+                          type="password"
+                          autoComplete="off"
+                          required
+                          maxLength={128}
+                          value={setupKey}
+                          onChange={(e) => setSetupKey(e.target.value)}
+                          placeholder="กรอก ADMIN_SETUP_KEY จากฝั่งเซิร์ฟเวอร์"
+                          className="rounded-xl border border-rose-500/50 bg-slate-950/90 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-2 focus:outline-rose-400"
+                        />
+                      </label>
                     )}
 
                     <label className="flex flex-col gap-1 text-xs text-slate-300">
@@ -490,18 +512,25 @@ export function AuthGate({
                         โหมดแขกเป็นตัวอย่างชั่วคราว — ไม่บันทึกคูปอง สกิน หรือประวัติบนเซิร์ฟเวอร์
                       </p>
 
-                      {canClaimAdmin && (
+                      {canClaimAdmin ? (
                         <button
                           type="button"
                           onClick={() => {
                             setSetupMode(true);
                             setError(null);
                             setConfirmPassword('');
+                            setSetupKey('');
                           }}
                           className="mt-0.5 text-[11px] text-rose-300/90 hover:text-rose-200 underline underline-offset-2 text-center cursor-pointer"
                         >
-                          ยังไม่มีบัญชีแอดมิน? ตั้งค่าบัญชีแอดมินครั้งแรก
+                          เปิดใช้บัญชีแอดมินด้วย Setup Key
                         </button>
+                      ) : (
+                        !adminConfigured && (
+                          <p className="text-[10px] text-center text-slate-500 leading-snug">
+                            ปิดการสมัครแอดมินผ่านหน้าเว็บ — เจ้าของระบบต้องตั้งค่า <span className="font-mono">ADMIN_USER</span> และ <span className="font-mono">ADMIN_PASSWORD_HASH</span> ใน Server Secrets
+                          </p>
+                        )
                       )}
                     </div>
                   )}

@@ -77,7 +77,7 @@ export default function App() {
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [isGuest, setIsGuest] = useState(false);
   const [adminConfigured, setAdminConfigured] = useState(true);
-  const [adminEnvManaged, setAdminEnvManaged] = useState(false);
+  const [adminSetupEnabled, setAdminSetupEnabled] = useState(false);
 
   // Real-time Cash Shop & Admin state
   const [cashShopOpen, setCashShopOpen] = useState(false);
@@ -232,7 +232,7 @@ export default function App() {
       .then((me) => {
         if (!active) return;
         setAdminConfigured(me.adminConfigured);
-        setAdminEnvManaged(me.adminEnvManaged);
+        setAdminSetupEnabled(Boolean(me.adminSetupEnabled));
         if (me.authenticated && me.user) {
           setAuthUser(me.user);
           setWallet(me.wallet ?? emptyWallet(me.user.userId));
@@ -363,10 +363,10 @@ export default function App() {
     await applyAuthenticatedSession(res.user, res.token, res.wallet);
   };
 
-  const handleSetupAdmin = async (username: string, password: string) => {
-    const res = await setupInitialAdmin({ username, password });
+  const handleSetupAdmin = async (username: string, password: string, setupKey: string) => {
+    const res = await setupInitialAdmin({ username, password, setupKey });
     setAdminConfigured(true);
-    setAdminEnvManaged(false);
+    setAdminSetupEnabled(false);
     await applyAuthenticatedSession(res.user, res.token, res.wallet);
   };
 
@@ -579,7 +579,7 @@ export default function App() {
         <AuthGate
           checkingSession={checkingSession}
           adminConfigured={adminConfigured}
-          adminEnvManaged={adminEnvManaged}
+          adminSetupEnabled={adminSetupEnabled}
           realtimeStatus={realtimeStatus}
           onLogin={handleAuthLogin}
           onRegister={handleAuthRegister}

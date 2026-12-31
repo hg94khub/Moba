@@ -11,17 +11,35 @@ test('scrypt password hashing and verification work with constant-time compare',
   assert.equal(verifyPasswordScrypt('S3cureAdmin!99', 'plaintext'), false);
 });
 
-test('first-run admin claim locks permanently and env credentials always override it', () => {
+test('admin setup is blocked without matching ADMIN_SETUP_KEY, locks once claimed, and env credentials override it', () => {
   const store = new CashStore({ disableDisk: true });
   assert.equal(store.getAdminAuthStatus({}).configured, false);
+  assert.equal(store.getAdminAuthStatus({}).setupKeyRequired, false);
 
-  const claimed = store.claimInitialAdmin('boss_admin', 'StrongPass123!', {});
+  // Public visitors cannot claim admin when ADMIN_SETUP_KEY is unset
+  assert.throws(
+    () => store.claimInitialAdmin('stranger', 'StrongPass123!', {}),
+    (err) => err instanceof CashStoreError && err.statusCode === 403
+  );
+
+  const setupEnv = { ADMIN_SETUP_KEY: 'OwnerOnlySetupSecret#99' };
+  assert.equal(store.getAdminAuthStatus(setupEnv).setupKeyRequired, true);
+
+  // Wrong setup key is rejected
+  assert.throws(
+    () => store.claimInitialAdmin('stranger', 'StrongPass123!', setupEnv, 'wrong-key'),
+    (err) => err instanceof CashStoreError && err.statusCode === 403
+  );
+
+  // Valid setup key claims admin once and permanently locks further setup
+  const claimed = store.claimInitialAdmin('boss_admin', 'StrongPass123!', setupEnv, 'OwnerOnlySetupSecret#99');
   assert.equal(claimed.username, 'boss_admin');
-  assert.equal(store.getAdminAuthStatus({}).configured, true);
-  assert.equal(store.getAdminAuthStatus({}).envManaged, false);
+  assert.equal(store.getAdminAuthStatus(setupEnv).configured, true);
+  assert.equal(store.getAdminAuthStatus(setupEnv).envManaged, false);
+  assert.equal(store.getAdminAuthStatus(setupEnv).setupKeyRequired, false);
 
   assert.throws(
-    () => store.claimInitialAdmin('attacker', 'AnotherPass123!', {}),
+    () => store.claimInitialAdmin('attacker', 'AnotherPass123!', setupEnv, 'OwnerOnlySetupSecret#99'),
     (err) => err instanceof CashStoreError && err.statusCode === 409
   );
 
@@ -166,6 +184,15 @@ test('cash API and WS URL normalizers honor 8787 defaults and preserve existing 
   assert.equal(
     normalizeCashWsUrl('wss://example.com/custom-ws?room=vip', 'player_xyz'),
     'wss://example.com/custom-ws?room=vip&playerId=player_xyz'
+  );
+  assert.equal(
+    normalizeCashApiUrl('[https://ais-dev-example.run.app/](https://ais-dev-example.run.app/)'),
+    'https://ais-dev-example.run.app'
+  );
+  assert.equal(normalizeCashApiUrl('not-a-valid-url'), '');
+  assert.equal(
+    normalizeCashWsUrl('[https://ais-dev-example.run.app](https://ais-dev-example.run.app)'),
+    'wss://ais-dev-example.run.app/ws/cash'
   );
 });
 

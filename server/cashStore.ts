@@ -80,6 +80,7 @@ export type AdminSession = AuthSession;
 export interface AdminEnvConfig {
   ADMIN_USER?: string;
   ADMIN_PASSWORD_HASH?: string;
+  ADMIN_SETUP_KEY?: string;
 }
 
 export const SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
@@ -240,29 +241,43 @@ export class CashStore {
     configured: boolean;
     envManaged: boolean;
     envUsername: string | null;
+    setupKeyRequired: boolean;
   } {
     const envHash = (env.ADMIN_PASSWORD_HASH ?? '').trim();
     const envUser = (env.ADMIN_USER ?? '').trim();
+    const setupKeyRequired = (env.ADMIN_SETUP_KEY ?? '').trim().length > 0;
     if (envHash.length > 0 && envUser.length > 0) {
-      return { configured: true, envManaged: true, envUsername: envUser };
+      return { configured: true, envManaged: true, envUsername: envUser, setupKeyRequired: false };
     }
     if (this.state.claimedAdmin) {
-      return { configured: true, envManaged: false, envUsername: null };
+      return { configured: true, envManaged: false, envUsername: null, setupKeyRequired: false };
     }
-    return { configured: false, envManaged: false, envUsername: null };
+    return { configured: false, envManaged: false, envUsername: null, setupKeyRequired };
   }
 
   public claimInitialAdmin(
     rawUsername: unknown,
     rawPassword: unknown,
-    env: AdminEnvConfig
+    env: AdminEnvConfig,
+    rawSetupKey?: unknown
   ): AuthUser {
     const envHash = (env.ADMIN_PASSWORD_HASH ?? '').trim();
-    if (envHash.length > 0) {
+    const envUser = (env.ADMIN_USER ?? '').trim();
+    if (envHash.length > 0 && envUser.length > 0) {
       throw new CashStoreError('บัญชีแอดมินถูกกำหนดผ่าน .env แล้ว', 403);
     }
     if (this.state.claimedAdmin) {
       throw new CashStoreError('บัญชีแอดมินถูกตั้งค่าแล้ว ไม่สามารถตั้งซ้ำได้', 409);
+    }
+    const expectedSetupKey = (env.ADMIN_SETUP_KEY ?? '').trim();
+    if (!expectedSetupKey) {
+      throw new CashStoreError(
+        'ไม่อนุญาตให้ตั้งค่าบัญชีแอดมินผ่านหน้าเว็บ กรุณากำหนด ADMIN_USER และ ADMIN_PASSWORD_HASH หรือ ADMIN_SETUP_KEY ใน Secrets ของเซิร์ฟเวอร์',
+        403
+      );
+    }
+    if (typeof rawSetupKey !== 'string' || !safeEqualStrings(rawSetupKey.trim(), expectedSetupKey)) {
+      throw new CashStoreError('รหัสยืนยันตั้งค่าแอดมิน (Setup Key) ไม่ถูกต้อง', 403);
     }
     const validUser = validateAuthUsername(rawUsername);
     if (!validUser.ok) throw new CashStoreError(validUser.error, 400);

@@ -98,6 +98,7 @@ export interface AuthMeResponse {
   wallet?: PlayerWalletSnapshot;
   adminConfigured: boolean;
   adminEnvManaged: boolean;
+  adminSetupEnabled?: boolean;
 }
 
 export interface AdminStatusResponse {
@@ -106,6 +107,7 @@ export interface AdminStatusResponse {
   authenticated: boolean;
   username: string | null;
   role?: UserRole | null;
+  setupKeyEnabled?: boolean;
 }
 
 export interface AdminPlayerSummary {
