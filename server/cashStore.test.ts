@@ -1,14 +1,116 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import test from 'node:test';
-import { CashStore, CashStoreError, hashPasswordScrypt, verifyPasswordScrypt } from './cashStore.ts';
+import bcrypt from 'bcryptjs';
+import {
+  CashStore,
+  CashStoreError,
+  detectPasswordHashFormat,
+  hashPasswordScrypt,
+  verifyPasswordHash,
+  verifyPasswordScrypt,
+} from './cashStore.ts';
 import { makeSkinKey, upsertPurchase, upsertRequest } from '../src/game/cashCatalog.ts';
 
-test('scrypt password hashing and verification work with constant-time compare', () => {
-  const hash = hashPasswordScrypt('S3cureAdmin!99');
-  assert.ok(hash.startsWith('scrypt$'));
-  assert.equal(verifyPasswordScrypt('S3cureAdmin!99', hash), true);
-  assert.equal(verifyPasswordScrypt('wrong-password', hash), false);
-  assert.equal(verifyPasswordScrypt('S3cureAdmin!99', 'plaintext'), false);
+test('scrypt, bcrypt, and sha256 password hash detection and verification work securely', () => {
+  const scryptHash = hashPasswordScrypt('S3cureAdmin!99');
+  assert.equal(detectPasswordHashFormat(scryptHash), 'scrypt');
+  assert.equal(verifyPasswordScrypt('S3cureAdmin!99', scryptHash), true);
+  assert.equal(verifyPasswordHash('S3cureAdmin!99', scryptHash), true);
+  assert.equal(verifyPasswordHash('wrong-password', scryptHash), false);
+
+  const bcryptHash = bcrypt.hashSync('BcryptSecret#2026', 8);
+  assert.equal(detectPasswordHashFormat(bcryptHash), 'bcrypt');
+  assert.equal(verifyPasswordHash('BcryptSecret#2026', bcryptHash), true);
+  assert.equal(verifyPasswordHash('wrong-password', bcryptHash), false);
+
+  // Also test $2y$ prefix compatibility
+  const bcrypt2yHash = `$2y$${bcryptHash.slice(4)}`;
+  assert.equal(detectPasswordHashFormat(bcrypt2yHash), 'bcrypt');
+  assert.equal(verifyPasswordHash('BcryptSecret#2026', bcrypt2yHash), true);
+
+  // Salted SHA-256
+  const salt = 'mySalt01';
+  const saltedSha256 = `sha256$${salt}$${crypto
+    .createHash('sha256')
+    .update(`${salt}ShaPass#2026`, 'utf8')
+    .digest('hex')}`;
+  assert.equal(detectPasswordHashFormat(saltedSha256), 'sha256');
+  assert.equal(verifyPasswordHash('ShaPass#2026', saltedSha256), true);
+  assert.equal(verifyPasswordHash('wrong-password', saltedSha256), false);
+
+  // Bare 64-hex SHA-256
+  const bareSha256 = crypto.createHash('sha256').update('BareSha#2026', 'utf8').digest('hex');
+  assert.equal(detectPasswordHashFormat(bareSha256), 'sha256');
+  assert.equal(verifyPasswordHash('BareSha#2026', bareSha256), true);
+  assert.equal(verifyPasswordHash('BareSha#2026', `sha256$${bareSha256}`), true);
+
+  // Plaintext / malformed hash must be flagged as invalid (null)
+  assert.equal(detectPasswordHashFormat('plaintext_password'), null);
+  assert.equal(verifyPasswordHash('plaintext_password', 'plaintext_password'), false);
+});
+
+test('admin login reports clear secret configuration errors while normal player registration works', () => {
+  const store = new CashStore({ disableDisk: true });
+
+  // 1) Completely unconfigured admin secrets
+  const unconfiguredStatus = store.getAdminAuthStatus({});
+  assert.equal(unconfiguredStatus.configured, false);
+  assert.equal(unconfiguredStatus.envHashInvalid, false);
+  assert.match(unconfiguredStatus.errorMessage ?? '', /Admin secrets not configured/);
+
+  const adminAttempt = store.verifyUserCredentials('admin', 'Anything123!', {});
+  assert.equal(adminAttempt.ok, false);
+  if (!adminAttempt.ok) {
+    assert.equal(adminAttempt.reason, 'admin_not_configured');
+    assert.equal(adminAttempt.statusCode, 503);
+    assert.match(adminAttempt.error, /Admin secrets not configured/);
+  }
+
+  // 2) Plaintext value placed in ADMIN_PASSWORD_HASH
+  const invalidHashEnv = { ADMIN_USER: 'gm_boss', ADMIN_PASSWORD_HASH: 'MyPlaintextPass123' };
+  const invalidStatus = store.getAdminAuthStatus(invalidHashEnv);
+  assert.equal(invalidStatus.configured, false);
+  assert.equal(invalidStatus.envHashInvalid, true);
+  assert.match(invalidStatus.errorMessage ?? '', /Admin secrets invalid/);
+
+  const invalidAdminLogin = store.verifyAdminCredentials('gm_boss', 'MyPlaintextPass123', invalidHashEnv);
+  assert.equal(invalidAdminLogin.ok, false);
+  if (!invalidAdminLogin.ok) {
+    assert.equal(invalidAdminLogin.reason, 'invalid_hash_format');
+    assert.match(invalidAdminLogin.error, /ADMIN_PASSWORD_HASH/);
+  }
+
+  const unifiedInvalidAdmin = store.verifyUserCredentials('gm_boss', 'MyPlaintextPass123', invalidHashEnv);
+  assert.equal(unifiedInvalidAdmin.ok, false);
+  if (!unifiedInvalidAdmin.ok) {
+    assert.equal(unifiedInvalidAdmin.reason, 'admin_hash_invalid');
+    assert.equal(unifiedInvalidAdmin.statusCode, 500);
+  }
+
+  // 3) Unknown normal player still gets normal 401 invalid credentials (does not leak admin state)
+  const missingPlayer = store.verifyUserCredentials('normal_gamer_99', 'PlayerPass123!', invalidHashEnv);
+  assert.equal(missingPlayer.ok, false);
+  if (!missingPlayer.ok) {
+    assert.equal(missingPlayer.reason, 'invalid_credentials');
+    assert.equal(missingPlayer.statusCode, 401);
+  }
+
+  // 4) Reserved admin names cannot be registered, whereas normal player names succeed
+  for (const reserved of ['admin', 'administrator', 'superadmin', 'root', 'gm_boss']) {
+    assert.throws(
+      () => store.registerPlayer({ username: reserved, password: 'PlayerPassword123' }, invalidHashEnv),
+      (err) => err instanceof CashStoreError && err.statusCode === 409
+    );
+  }
+  const normalReg = store.registerPlayer({ username: 'admin_fan_01', password: 'PlayerPassword123' }, invalidHashEnv);
+  assert.equal(normalReg.user.role, 'player');
+
+  // 5) Bcrypt and SHA-256 admin login work through unified login
+  const bcryptEnv = { ADMIN_USER: 'gm_boss', ADMIN_PASSWORD_HASH: bcrypt.hashSync('BossPass#2026', 8) };
+  const bcryptLogin = store.verifyUserCredentials('gm_boss', 'BossPass#2026', bcryptEnv);
+  assert.equal(bcryptLogin.ok, true);
+  if (bcryptLogin.ok) assert.equal(bcryptLogin.user.role, 'admin');
 });
 
 test('admin setup is blocked without matching ADMIN_SETUP_KEY, locks once claimed, and env credentials override it', () => {

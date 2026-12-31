@@ -27,6 +27,7 @@ interface AuthGateProps {
   checkingSession: boolean;
   adminConfigured: boolean;
   adminSetupEnabled: boolean;
+  adminHashInvalid?: boolean;
   realtimeStatus: RealtimeStatus;
   onLogin: (username: string, password: string) => Promise<void>;
   onRegister: (input: {
@@ -43,6 +44,7 @@ export function AuthGate({
   checkingSession,
   adminConfigured,
   adminSetupEnabled,
+  adminHashInvalid = false,
   realtimeStatus,
   onLogin,
   onRegister,
@@ -348,6 +350,15 @@ export function AuthGate({
                       <p className="text-xs text-rose-100/85 leading-relaxed bg-rose-500/10 border border-rose-500/30 rounded-xl px-3.5 py-2.5">
                         ต้องกรอกรหัสยืนยัน <span className="font-mono">ADMIN_SETUP_KEY</span> ที่กำหนดไว้บนเซิร์ฟเวอร์เพื่อเปิดใช้งานบัญชีแอดมินครั้งแรก (ล็อกถาวรเมื่อตั้งค่าเสร็จ)
                       </p>
+                    )}
+
+                    {adminHashInvalid && (
+                      <div
+                        role="status"
+                        className="px-3.5 py-2.5 rounded-xl border border-amber-400/50 bg-amber-500/12 text-amber-200 text-xs leading-relaxed"
+                      >
+                        ตรวจพบค่า <span className="font-mono">ADMIN_PASSWORD_HASH</span> ใน Secrets ยังไม่ใช่รูปแบบแฮชที่รองรับ (รองรับ <span className="font-mono">scrypt$...</span>, <span className="font-mono">bcrypt $2b$...</span>, หรือ <span className="font-mono">SHA-256 64 หลัก</span>)
+                      </div>
                     )}
 
                     {error && (

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import bcrypt from 'bcryptjs';
 import {
   type AdminDashboardSnapshot,
   type AdminPlayerSummary,
@@ -109,6 +110,24 @@ function makeAdminUserId(username: string): string {
   return `admin_${safe}`;
 }
 
+export type SupportedHashFormat = 'scrypt' | 'bcrypt' | 'sha256';
+
+const RESERVED_ADMIN_USERNAMES = new Set(['admin', 'administrator', 'superadmin', 'root']);
+const SCRYPT_HASH_REGEX = /^scrypt\$([A-Za-z0-9_-]{8,128})\$([0-9a-fA-F]{64,128})$/;
+const BCRYPT_HASH_REGEX = /^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/;
+const SHA256_SALTED_REGEX = /^sha256\$([A-Za-z0-9_-]{4,128})\$([0-9a-fA-F]{64})$/;
+const SHA256_BARE_REGEX = /^(?:sha256\$)?([0-9a-fA-F]{64})$/;
+
+export function detectPasswordHashFormat(storedHash: string): SupportedHashFormat | null {
+  if (typeof storedHash !== 'string') return null;
+  const trimmed = storedHash.trim();
+  if (!trimmed) return null;
+  if (SCRYPT_HASH_REGEX.test(trimmed)) return 'scrypt';
+  if (BCRYPT_HASH_REGEX.test(trimmed)) return 'bcrypt';
+  if (SHA256_SALTED_REGEX.test(trimmed) || SHA256_BARE_REGEX.test(trimmed)) return 'sha256';
+  return null;
+}
+
 export function hashPasswordScrypt(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto
@@ -123,12 +142,12 @@ export function hashPasswordScrypt(password: string): string {
 
 export function verifyPasswordScrypt(password: string, storedHash: string): boolean {
   if (typeof password !== 'string' || typeof storedHash !== 'string') return false;
-  const parts = storedHash.split('$');
-  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
-  const [, saltHex, expectedHex] = parts;
-  if (!saltHex || !expectedHex || expectedHex.length % 2 !== 0) return false;
+  const match = SCRYPT_HASH_REGEX.exec(storedHash.trim());
+  if (!match) return false;
+  const [, salt, expectedHex] = match;
+  if (expectedHex.length % 2 !== 0) return false;
   try {
-    const derived = crypto.scryptSync(password, saltHex, expectedHex.length / 2, {
+    const derived = crypto.scryptSync(password, salt, expectedHex.length / 2, {
       N: SCRYPT_COST,
       r: SCRYPT_BLOCK_SIZE,
       p: SCRYPT_PARALLEL,
@@ -139,6 +158,44 @@ export function verifyPasswordScrypt(password: string, storedHash: string): bool
   } catch {
     return false;
   }
+}
+
+export function verifyPasswordHash(password: string, storedHash: string): boolean {
+  if (typeof password !== 'string' || typeof storedHash !== 'string') return false;
+  const trimmed = storedHash.trim();
+  const format = detectPasswordHashFormat(trimmed);
+  if (!format) return false;
+
+  if (format === 'scrypt') {
+    return verifyPasswordScrypt(password, trimmed);
+  }
+
+  if (format === 'bcrypt') {
+    try {
+      const normalized = trimmed.startsWith('$2y$') ? `$2b$${trimmed.slice(4)}` : trimmed;
+      return bcrypt.compareSync(password, normalized);
+    } catch {
+      return false;
+    }
+  }
+
+  const saltedMatch = SHA256_SALTED_REGEX.exec(trimmed);
+  if (saltedMatch) {
+    const [, salt, expectedHex] = saltedMatch;
+    const derived = crypto.createHash('sha256').update(`${salt}${password}`, 'utf8').digest();
+    const expected = Buffer.from(expectedHex, 'hex');
+    return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+  }
+
+  const bareMatch = SHA256_BARE_REGEX.exec(trimmed);
+  if (bareMatch) {
+    const [, expectedHex] = bareMatch;
+    const derived = crypto.createHash('sha256').update(password, 'utf8').digest();
+    const expected = Buffer.from(expectedHex, 'hex');
+    return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+  }
+
+  return false;
 }
 
 function safeEqualStrings(a: string, b: string): boolean {
@@ -230,11 +287,18 @@ export class CashStore {
   }
 
   private getConfiguredAdminUsername(env: AdminEnvConfig): string | null {
-    const envHash = (env.ADMIN_PASSWORD_HASH ?? '').trim();
     const envUser = (env.ADMIN_USER ?? '').trim();
-    if (envHash.length > 0 && envUser.length > 0) return envUser;
+    if (envUser.length > 0) return envUser;
     if (this.state.claimedAdmin) return this.state.claimedAdmin.username;
     return null;
+  }
+
+  public isReservedAdminUsername(username: string, env: AdminEnvConfig): boolean {
+    const lower = username.trim().toLowerCase();
+    if (!lower) return false;
+    if (RESERVED_ADMIN_USERNAMES.has(lower)) return true;
+    const configured = this.getConfiguredAdminUsername(env);
+    return Boolean(configured && lower === configured.toLowerCase());
   }
 
   public getAdminAuthStatus(env: AdminEnvConfig): {
@@ -242,17 +306,86 @@ export class CashStore {
     envManaged: boolean;
     envUsername: string | null;
     setupKeyRequired: boolean;
+    envHashInvalid: boolean;
+    hashFormat: SupportedHashFormat | null;
+    errorMessage: string | null;
   } {
     const envHash = (env.ADMIN_PASSWORD_HASH ?? '').trim();
     const envUser = (env.ADMIN_USER ?? '').trim();
     const setupKeyRequired = (env.ADMIN_SETUP_KEY ?? '').trim().length > 0;
-    if (envHash.length > 0 && envUser.length > 0) {
-      return { configured: true, envManaged: true, envUsername: envUser, setupKeyRequired: false };
+
+    if (envHash.length > 0) {
+      const hashFormat = detectPasswordHashFormat(envHash);
+      if (!hashFormat) {
+        return {
+          configured: false,
+          envManaged: false,
+          envUsername: null,
+          setupKeyRequired: false,
+          envHashInvalid: true,
+          hashFormat: null,
+          errorMessage:
+            'Admin secrets invalid: ADMIN_PASSWORD_HASH ยังไม่ใช่รูปแบบแฮชที่รองรับ (ต้องเป็น scrypt$..., bcrypt $2b$..., หรือ SHA-256 64 หลัก)',
+        };
+      }
+      if (!envUser) {
+        return {
+          configured: false,
+          envManaged: false,
+          envUsername: null,
+          setupKeyRequired: false,
+          envHashInvalid: false,
+          hashFormat,
+          errorMessage:
+            'Admin secrets not configured: พบ ADMIN_PASSWORD_HASH แล้ว แต่ยังไม่ได้ตั้งค่า ADMIN_USER ใน Secrets',
+        };
+      }
+      return {
+        configured: true,
+        envManaged: true,
+        envUsername: envUser,
+        setupKeyRequired: false,
+        envHashInvalid: false,
+        hashFormat,
+        errorMessage: null,
+      };
     }
+
+    if (envUser.length > 0) {
+      return {
+        configured: false,
+        envManaged: false,
+        envUsername: null,
+        setupKeyRequired: false,
+        envHashInvalid: false,
+        hashFormat: null,
+        errorMessage:
+          'Admin secrets not configured: พบ ADMIN_USER แล้ว แต่ยังไม่ได้ตั้งค่า ADMIN_PASSWORD_HASH ใน Secrets',
+      };
+    }
+
     if (this.state.claimedAdmin) {
-      return { configured: true, envManaged: false, envUsername: null, setupKeyRequired: false };
+      return {
+        configured: true,
+        envManaged: false,
+        envUsername: null,
+        setupKeyRequired: false,
+        envHashInvalid: false,
+        hashFormat: detectPasswordHashFormat(this.state.claimedAdmin.passwordHash),
+        errorMessage: null,
+      };
     }
-    return { configured: false, envManaged: false, envUsername: null, setupKeyRequired };
+
+    return {
+      configured: false,
+      envManaged: false,
+      envUsername: null,
+      setupKeyRequired,
+      envHashInvalid: false,
+      hashFormat: null,
+      errorMessage:
+        'Admin secrets not configured: ยังไม่ได้ตั้งค่า ADMIN_USER และ ADMIN_PASSWORD_HASH ใน Server Secrets',
+    };
   }
 
   public claimInitialAdmin(
@@ -263,8 +396,8 @@ export class CashStore {
   ): AuthUser {
     const envHash = (env.ADMIN_PASSWORD_HASH ?? '').trim();
     const envUser = (env.ADMIN_USER ?? '').trim();
-    if (envHash.length > 0 && envUser.length > 0) {
-      throw new CashStoreError('บัญชีแอดมินถูกกำหนดผ่าน .env แล้ว', 403);
+    if (envHash.length > 0 || envUser.length > 0) {
+      throw new CashStoreError('บัญชีแอดมินถูกกำหนดผ่าน Secrets แล้ว', 403);
     }
     if (this.state.claimedAdmin) {
       throw new CashStoreError('บัญชีแอดมินถูกตั้งค่าแล้ว ไม่สามารถตั้งซ้ำได้', 409);
@@ -326,8 +459,7 @@ export class CashStore {
     const username = validUser.value;
     const usernameLower = username.toLowerCase();
 
-    const adminUsername = this.getConfiguredAdminUsername(env);
-    if (adminUsername && usernameLower === adminUsername.toLowerCase()) {
+    if (this.isReservedAdminUsername(username, env)) {
       throw new CashStoreError('ชื่อผู้ใช้นี้สงวนไว้สำหรับผู้ดูแลระบบ', 409);
     }
     if (this.state.users[usernameLower]) {
@@ -366,17 +498,35 @@ export class CashStore {
     rawUsername: unknown,
     rawPassword: unknown,
     env: AdminEnvConfig
-  ): { ok: true; username: string; user: AuthUser } | { ok: false } {
+  ):
+    | { ok: true; username: string; user: AuthUser }
+    | { ok: false; reason: 'not_configured' | 'invalid_hash_format' | 'invalid_credentials'; error: string } {
     if (typeof rawUsername !== 'string' || typeof rawPassword !== 'string') {
-      return { ok: false };
+      return { ok: false, reason: 'invalid_credentials', error: 'ชื่อผู้ใช้หรือรหัสผ่านแอดมินไม่ถูกต้อง' };
     }
+    const status = this.getAdminAuthStatus(env);
+    if (status.envHashInvalid) {
+      return {
+        ok: false,
+        reason: 'invalid_hash_format',
+        error: status.errorMessage ?? 'Admin secrets invalid: ADMIN_PASSWORD_HASH ไม่ใช่รูปแบบแฮช',
+      };
+    }
+    if (!status.configured) {
+      return {
+        ok: false,
+        reason: 'not_configured',
+        error: status.errorMessage ?? 'Admin secrets not configured',
+      };
+    }
+
     const username = rawUsername.trim();
     const envUser = (env.ADMIN_USER ?? '').trim();
     const envHash = (env.ADMIN_PASSWORD_HASH ?? '').trim();
 
-    if (envUser.length > 0 && envHash.length > 0) {
+    if (status.envManaged && envUser.length > 0 && envHash.length > 0) {
       const userMatch = safeEqualStrings(username, envUser);
-      const passMatch = verifyPasswordScrypt(rawPassword, envHash);
+      const passMatch = verifyPasswordHash(rawPassword, envHash);
       if (userMatch && passMatch) {
         const userId = makeAdminUserId(envUser);
         this.ensurePlayer(userId);
@@ -392,12 +542,12 @@ export class CashStore {
           },
         };
       }
-      return { ok: false };
+      return { ok: false, reason: 'invalid_credentials', error: 'ชื่อผู้ใช้หรือรหัสผ่านแอดมินไม่ถูกต้อง' };
     }
 
     if (this.state.claimedAdmin) {
       const userMatch = safeEqualStrings(username, this.state.claimedAdmin.username);
-      const passMatch = verifyPasswordScrypt(rawPassword, this.state.claimedAdmin.passwordHash);
+      const passMatch = verifyPasswordHash(rawPassword, this.state.claimedAdmin.passwordHash);
       if (userMatch && passMatch) {
         const adminName = this.state.claimedAdmin.username;
         const userId = makeAdminUserId(adminName);
@@ -414,10 +564,9 @@ export class CashStore {
           },
         };
       }
-      return { ok: false };
     }
 
-    return { ok: false };
+    return { ok: false, reason: 'invalid_credentials', error: 'ชื่อผู้ใช้หรือรหัสผ่านแอดมินไม่ถูกต้อง' };
   }
 
   /**
@@ -428,30 +577,67 @@ export class CashStore {
     rawUsername: unknown,
     rawPassword: unknown,
     env: AdminEnvConfig
-  ): { ok: true; user: AuthUser } | { ok: false } {
+  ):
+    | { ok: true; user: AuthUser }
+    | { ok: false; reason: 'invalid_credentials' | 'admin_not_configured' | 'admin_hash_invalid'; statusCode: number; error: string } {
     if (typeof rawUsername !== 'string' || typeof rawPassword !== 'string') {
-      return { ok: false };
+      return {
+        ok: false,
+        reason: 'invalid_credentials',
+        statusCode: 401,
+        error: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง',
+      };
     }
-    const adminResult = this.verifyAdminCredentials(rawUsername, rawPassword, env);
-    if (adminResult.ok) {
-      return { ok: true, user: adminResult.user };
+    const trimmedUser = rawUsername.trim();
+    const adminStatus = this.getAdminAuthStatus(env);
+
+    if (adminStatus.configured) {
+      const adminResult = this.verifyAdminCredentials(trimmedUser, rawPassword, env);
+      if (adminResult.ok) {
+        return { ok: true, user: adminResult.user };
+      }
     }
-    const usernameLower = rawUsername.trim().toLowerCase();
+
+    const usernameLower = trimmedUser.toLowerCase();
     const record = this.state.users[usernameLower];
-    if (!record) return { ok: false };
-    if (!verifyPasswordScrypt(rawPassword, record.passwordHash)) {
-      return { ok: false };
+    if (record) {
+      if (!verifyPasswordHash(rawPassword, record.passwordHash)) {
+        return {
+          ok: false,
+          reason: 'invalid_credentials',
+          statusCode: 401,
+          error: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง',
+        };
+      }
+      this.ensurePlayer(record.userId);
+      return {
+        ok: true,
+        user: {
+          userId: record.userId,
+          username: record.username,
+          displayName: record.displayName,
+          role: 'player',
+          createdAt: record.createdAt,
+        },
+      };
     }
-    this.ensurePlayer(record.userId);
+
+    // If caller attempted an admin username (configured ADMIN_USER or reserved admin name) while admin secrets are unconfigured/invalid,
+    // surface a clear diagnostic error instead of a vague invalid-credentials response.
+    if (!adminStatus.configured && this.isReservedAdminUsername(trimmedUser, env)) {
+      return {
+        ok: false,
+        reason: adminStatus.envHashInvalid ? 'admin_hash_invalid' : 'admin_not_configured',
+        statusCode: adminStatus.envHashInvalid ? 500 : 503,
+        error: adminStatus.errorMessage ?? 'Admin secrets not configured',
+      };
+    }
+
     return {
-      ok: true,
-      user: {
-        userId: record.userId,
-        username: record.username,
-        displayName: record.displayName,
-        role: 'player',
-        createdAt: record.createdAt,
-      },
+      ok: false,
+      reason: 'invalid_credentials',
+      statusCode: 401,
+      error: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง',
     };
   }
 

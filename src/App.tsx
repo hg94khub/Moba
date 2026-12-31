@@ -78,6 +78,7 @@ export default function App() {
   const [isGuest, setIsGuest] = useState(false);
   const [adminConfigured, setAdminConfigured] = useState(true);
   const [adminSetupEnabled, setAdminSetupEnabled] = useState(false);
+  const [adminHashInvalid, setAdminHashInvalid] = useState(false);
 
   // Real-time Cash Shop & Admin state
   const [cashShopOpen, setCashShopOpen] = useState(false);
@@ -233,6 +234,7 @@ export default function App() {
         if (!active) return;
         setAdminConfigured(me.adminConfigured);
         setAdminSetupEnabled(Boolean(me.adminSetupEnabled));
+        setAdminHashInvalid(Boolean(me.adminHashInvalid));
         if (me.authenticated && me.user) {
           setAuthUser(me.user);
           setWallet(me.wallet ?? emptyWallet(me.user.userId));
@@ -580,6 +582,7 @@ export default function App() {
           checkingSession={checkingSession}
           adminConfigured={adminConfigured}
           adminSetupEnabled={adminSetupEnabled}
+          adminHashInvalid={adminHashInvalid}
           realtimeStatus={realtimeStatus}
           onLogin={handleAuthLogin}
           onRegister={handleAuthRegister}

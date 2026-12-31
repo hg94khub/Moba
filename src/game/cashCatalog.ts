@@ -99,11 +99,14 @@ export interface AuthMeResponse {
   adminConfigured: boolean;
   adminEnvManaged: boolean;
   adminSetupEnabled?: boolean;
+  adminHashInvalid?: boolean;
 }
 
 export interface AdminStatusResponse {
   configured: boolean;
   envManaged: boolean;
+  envHashInvalid?: boolean;
+  hashFormat?: 'scrypt' | 'bcrypt' | 'sha256' | null;
   authenticated: boolean;
   username: string | null;
   role?: UserRole | null;

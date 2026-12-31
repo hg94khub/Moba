@@ -251,7 +251,8 @@ app.get('/api/auth/me', (req, res) => {
       user: null,
       adminConfigured: cfg.configured,
       adminEnvManaged: cfg.envManaged,
-      adminSetupEnabled: !cfg.configured && cfg.setupKeyRequired,
+      adminSetupEnabled: !cfg.configured && cfg.setupKeyRequired && !cfg.envHashInvalid,
+      adminHashInvalid: cfg.envHashInvalid,
     });
     return;
   }
@@ -261,7 +262,8 @@ app.get('/api/auth/me', (req, res) => {
     wallet: store.getPlayerSnapshot(session.userId),
     adminConfigured: cfg.configured,
     adminEnvManaged: cfg.envManaged,
-    adminSetupEnabled: !cfg.configured && cfg.setupKeyRequired,
+    adminSetupEnabled: !cfg.configured && cfg.setupKeyRequired && !cfg.envHashInvalid,
+    adminHashInvalid: cfg.envHashInvalid,
   });
 });
 
@@ -306,7 +308,7 @@ app.post('/api/auth/login', (req, res) => {
     const { username, password } = req.body ?? {};
     const result = store.verifyUserCredentials(username, password, process.env);
     if (!result.ok) {
-      res.status(401).json({ error: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' });
+      res.status(result.statusCode).json({ error: result.error, reason: result.reason });
       return;
     }
     clearRateLimit(ip);
@@ -427,6 +429,8 @@ app.get('/api/admin/status', (req, res) => {
   res.json({
     configured: cfg.configured,
     envManaged: cfg.envManaged,
+    envHashInvalid: cfg.envHashInvalid,
+    hashFormat: cfg.hashFormat,
     authenticated: isAdmin,
     username: isAdmin ? session.username : null,
     role: session?.role ?? null,
@@ -473,15 +477,16 @@ app.post('/api/admin/login', (req, res) => {
     return;
   }
   try {
-    const cfg = store.getAdminAuthStatus(process.env);
-    if (!cfg.configured) {
-      res.status(409).json({ error: 'ยังไม่ได้ตั้งค่าบัญชีแอดมิน กรุณาตั้งค่าก่อนเข้าสู่ระบบ' });
-      return;
-    }
     const { username, password } = req.body ?? {};
     const result = store.verifyAdminCredentials(username, password, process.env);
     if (!result.ok) {
-      res.status(401).json({ error: 'ชื่อผู้ใช้หรือรหัสผ่านแอดมินไม่ถูกต้อง' });
+      const status =
+        result.reason === 'invalid_hash_format'
+          ? 500
+          : result.reason === 'not_configured'
+          ? 503
+          : 401;
+      res.status(status).json({ error: result.error, reason: result.reason });
       return;
     }
     clearRateLimit(ip);
